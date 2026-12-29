@@ -1,0 +1,39 @@
+--- Ur, 7 pieces, throws 0-4
+Bell/Finkel path 14                            finish 100.0 | throws med 174 p90 209 | first 50.6 | planner beats random 99.4 | real choice 78% | hits 21.3 | lead changes 9.3
+Masters path 16                                finish 100.0 | throws med 233 p90 294 | first 50.2 | planner beats random 99.9 | real choice 79% | hits 31.4 | lead changes 10.9
+Murray path 27                                 finish 100.0 | throws med 819 p90 1125 | first 49.6 | planner beats random 100.0 | real choice 82% | hits 144.3 | lead changes 25.1
+--- Later Twenty Squares, 5 pieces
+rosette extra=1 safe=1                         finish 100.0 | throws med 142 p90 179 | first 50.0 | planner beats random 98.5 | real choice 75% | hits 16.0 | lead changes 8.2
+rosette extra=1 safe=0                         finish 100.0 | throws med 142 p90 180 | first 51.0 | planner beats random 98.2 | real choice 75% | hits 15.5 | lead changes 8.2
+rosette extra=0 safe=1                         finish 100.0 | throws med 129 p90 162 | first 50.4 | planner beats random 98.4 | real choice 75% | hits 13.2 | lead changes 8.5
+rosette extra=0 safe=0                         finish 100.0 | throws med 133 p90 168 | first 49.9 | planner beats random 97.3 | real choice 76% | hits 13.9 | lead changes 8.2
+--- Shahr-i Sokhta core, 10 runners, no blockers
+10 runners, path 12, die 1-4                   finish 100.0 | throws med 247 p90 304 | first 50.9 | planner beats random 99.9 | real choice 81% | hits 44.5 | lead changes 14.7
+7 runners, path 12, die 1-4                    finish 100.0 | throws med 164 p90 209 | first 49.4 | planner beats random 98.8 | real choice 78% | hits 28.1 | lead changes 11.9
+--- Fifty-eight Holes, 5 pegs, throws 1-5
+no links                                       finish 100.0 | throws med 132 p90 142 | first 52.8 | planner beats random 65.4 | real choice 88% | hits 0.0 | lead changes 9.0
+all retreats (Carter)                          finish 100.0 | throws med 134 p90 146 | first 52.8 | planner beats random 92.9 | real choice 87% | hits 0.0 | lead changes 9.3
+all shortcuts                                  finish 100.0 | throws med 91 p90 104 | first 51.6 | planner beats random 80.0 | real choice 83% | hits 0.0 | lead changes 6.1
+both directions                                finish 100.0 | throws med 92 p90 106 | first 52.2 | planner beats random 88.1 | real choice 83% | hits 0.0 | lead changes 6.3
+retreats + duels at 8,10                       finish 100.0 | throws med 150 p90 172 | first 51.8 | planner beats random 93.4 | real choice 89% | hits 5.1 | lead changes 8.8
+both directions + duels at 6,8,10,20           finish 100.0 | throws med 103 p90 121 | first 52.4 | planner beats random 89.1 | real choice 84% | hits 3.9 | lead changes 6.9
+both directions, non-exact finish              finish 100.0 | throws med 85 p90 97 | first 52.1 | planner beats random 92.7 | real choice 92% | hits 0.0 | lead changes 6.2
+--- Senet, throws 1-5
+5 pieces swap pairs=true                       finish 100.0 | throws med 179 p90 216 | first 49.2 | planner beats random 70.6 | real choice 65% | hits 31.9 | lead changes 12.6
+5 pieces swap pairs=false                      finish 100.0 | throws med 407 p90 549 | first 48.7 | planner beats random 76.7 | real choice 88% | hits 290.8 | lead changes 24.8
+5 pieces restart pairs=true                    finish 100.0 | throws med 225 p90 291 | first 51.1 | planner beats random 89.2 | real choice 70% | hits 24.5 | lead changes 12.2
+5 pieces restart pairs=false                   finish 100.0 | throws med 648 p90 971 | first 49.3 | planner beats random 90.9 | real choice 94% | hits 460.5 | lead changes 32.5
+7 pieces swap pairs=true                       finish 100.0 | throws med 251 p90 295 | first 48.9 | planner beats random 72.5 | real choice 66% | hits 51.4 | lead changes 15.8
+7 pieces swap pairs=false                      finish 100.0 | throws med 1118 p90 1677 | first 48.6 | planner beats random 86.1 | real choice 94% | hits 1005.9 | lead changes 44.4
+7 pieces restart pairs=true                    finish 100.0 | throws med 331 p90 419 | first 50.2 | planner beats random 95.1 | real choice 73% | hits 41.9 | lead changes 15.8
+7 pieces restart pairs=false                   finish 72.8 | throws med 2035 p90 2763 | first 49.2 | planner beats random 97.1 | real choice 98% | hits 1725.1 | lead changes 56.8
+5 pieces swap pairs, no backward moves         finish 100.0 | throws med 170 p90 202 | first 49.2 | planner beats random 72.1 | real choice 62% | hits 30.3 | lead changes 10.6
+--- Mehen
+40 spaces, right guess: stay                   | turns med 28 p90 34 | first 55.2 | solver beats uniform 94.1 | right guesses 31% | lead changes 3.5 | hide 0.00 0.00 0.42 0.32 0.26 guess 0.00 0.00 0.15 0.36 0.49
+40 spaces, right guess: retreat                | turns med 39 p90 55 | first 52.4 | solver beats uniform 69.8 | right guesses 22% | lead changes 4.3 | hide 0.00 0.39 0.26 0.20 0.15 guess 0.00 0.11 0.24 0.31 0.35
+40 spaces, right guess: shield                 | turns med 34 p90 43 | first 54.1 | solver beats uniform 62.1 | right guesses 22% | lead changes 3.9 | hide 0.00 0.39 0.26 0.20 0.15 guess 0.00 0.11 0.24 0.31 0.35
+40 spaces, right guess: lions                  | turns med 44 p90 109 | first 51.1 | solver beats uniform 78.0 | right guesses 30% | lead changes 6.7 | hide 0.00 0.00 0.42 0.32 0.26 guess 0.00 0.00 0.15 0.36 0.49
+70 spaces, right guess: stay                   | turns med 51 p90 59 | first 54.4 | solver beats uniform 98.0 | right guesses 30% | lead changes 5.2 | hide 0.00 0.00 0.42 0.32 0.26 guess 0.00 0.00 0.15 0.36 0.49
+70 spaces, right guess: retreat                | turns med 74 p90 96 | first 51.9 | solver beats uniform 73.9 | right guesses 22% | lead changes 6.0 | hide 0.00 0.39 0.26 0.20 0.15 guess 0.00 0.11 0.24 0.31 0.35
+70 spaces, right guess: shield                 | turns med 63 p90 82 | first 50.9 | solver beats uniform 69.5 | right guesses 22% | lead changes 5.7 | hide 0.00 0.39 0.26 0.20 0.15 guess 0.00 0.11 0.24 0.31 0.35
+70 spaces, right guess: lions                  | turns med 321 p90 986 | first 49.6 | solver beats uniform 81.4 | right guesses 30% | lead changes 47.2 | hide 0.00 0.00 0.42 0.32 0.26 guess 0.00 0.00 0.15 0.36 0.49
