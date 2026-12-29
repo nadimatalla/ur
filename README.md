@@ -7,10 +7,10 @@ This app supports two runtime transport modes:
 
 ## Local-First Runbook (iOS simulator)
 
-1. Install dependencies.
+1. Install dependencies. `node_modules` is not stored in Git; this installs the exact versions in `package-lock.json`.
 
 ```bash
-npm install
+npm ci
 ```
 
 2. Build Nakama runtime module (`backend/modules/build/backend/modules/index.js`).
