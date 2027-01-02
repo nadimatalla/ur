@@ -699,6 +699,10 @@ jest.mock('@/src/wallet/useWallet', () => ({
   }),
 }));
 
+jest.mock('@/src/store/InventoryContext', () => ({
+  useInventory: () => ({ equippedEmoteCosmetics: [] }),
+}));
+
 jest.mock('@/src/auth/useAuth', () => ({
   useAuth: () => mockAuthState,
 }));
