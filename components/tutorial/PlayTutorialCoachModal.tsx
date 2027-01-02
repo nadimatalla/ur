@@ -22,6 +22,9 @@ interface PlayTutorialCoachModalProps {
   body: string;
   actionLabel?: string;
   placement?: 'center' | 'side';
+  /** Leaves the board bright and in view behind the card. */
+  showsBoard?: boolean;
+  onBack?: () => void;
   onContinue: () => void;
 }
 
@@ -32,11 +35,14 @@ export const PlayTutorialCoachModal: React.FC<PlayTutorialCoachModalProps> = ({
   body,
   actionLabel = 'Continue',
   placement = 'center',
+  showsBoard = false,
+  onBack,
   onContinue,
 }) => {
   const { width, height } = useWindowDimensions();
   const isMobileWeb = Platform.OS === 'web' && width < 760;
-  const isSidePlacement = placement === 'side' && !isMobileWeb;
+  const isSidePlacement = placement === 'side' && width >= 760;
+  const isBelowBoard = showsBoard && !isSidePlacement;
   const sheetWidth = isSidePlacement ? Math.min(390, Math.max(300, Math.round(width * 0.34))) : 440;
   const resolvedMaxHeight = Math.max(
     280,
@@ -48,6 +54,8 @@ export const PlayTutorialCoachModal: React.FC<PlayTutorialCoachModalProps> = ({
         styles.backdrop,
         isMobileWeb && styles.backdropMobileWeb,
         isSidePlacement && styles.backdropSidePlacement,
+        isBelowBoard && styles.backdropBelowBoard,
+        showsBoard && styles.backdropClear,
       ]}
     >
       <View
@@ -55,6 +63,7 @@ export const PlayTutorialCoachModal: React.FC<PlayTutorialCoachModalProps> = ({
           styles.sheet,
           isMobileWeb && styles.sheetMobileWeb,
           isSidePlacement && styles.sheetSidePlacement,
+          isBelowBoard && styles.sheetBelowBoard,
           { maxHeight: resolvedMaxHeight, width: isSidePlacement ? sheetWidth : '100%', maxWidth: sheetWidth },
         ]}
       >
@@ -71,11 +80,22 @@ export const PlayTutorialCoachModal: React.FC<PlayTutorialCoachModalProps> = ({
           showsVerticalScrollIndicator={false}
         >
           {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
-          <Text style={styles.title}>{title}</Text>
+          <Text style={[styles.title, isBelowBoard && styles.titleBelowBoard]}>{title}</Text>
           <Text style={styles.body}>{body}</Text>
         </ScrollView>
 
-        <Button title={actionLabel} onPress={onContinue} />
+        {onBack ? (
+          <View style={styles.buttonRow}>
+            <View style={styles.buttonCell}>
+              <Button title="Back" variant="secondary" onPress={onBack} />
+            </View>
+            <View style={styles.buttonCell}>
+              <Button title={actionLabel} onPress={onContinue} />
+            </View>
+          </View>
+        ) : (
+          <Button title={actionLabel} onPress={onContinue} />
+        )}
       </View>
     </View>
   );
@@ -120,6 +140,27 @@ const styles = StyleSheet.create({
   backdropSidePlacement: {
     alignItems: 'flex-end',
     paddingRight: urTheme.spacing.lg,
+  },
+  backdropBelowBoard: {
+    justifyContent: 'flex-end',
+    padding: urTheme.spacing.sm,
+  },
+  backdropClear: {
+    backgroundColor: 'transparent',
+  },
+  buttonRow: {
+    flexDirection: 'row',
+    gap: urTheme.spacing.sm,
+  },
+  buttonCell: {
+    flex: 1,
+  },
+  sheetBelowBoard: {
+    padding: urTheme.spacing.md,
+  },
+  titleBelowBoard: {
+    fontSize: 20,
+    lineHeight: 25,
   },
   sheet: {
     width: '100%',
@@ -173,7 +214,7 @@ const styles = StyleSheet.create({
     ...urTypography.label,
     color: urTextColors.captionOnScene,
     fontFamily: HOME_FREDOKA_FONT_FAMILY,
-    fontSize: 11,
+    fontSize: 12,
   },
   contentScroll: {
     width: '100%',

@@ -33,6 +33,9 @@ interface ModalProps {
   secondaryActionLabel?: string;
   secondaryActionLoading?: boolean;
   onSecondaryAction?: () => void;
+  /** A smaller choice shown between the main and secondary buttons. */
+  middleActionLabel?: string;
+  onMiddleAction?: () => void;
   children?: React.ReactNode;
   maxWidth?: number;
 }
@@ -149,6 +152,8 @@ export const Modal: React.FC<ModalProps> = ({
   secondaryActionLabel,
   secondaryActionLoading = false,
   onSecondaryAction,
+  middleActionLabel,
+  onMiddleAction,
   children,
   maxWidth = 380,
 }) => {
@@ -185,6 +190,11 @@ export const Modal: React.FC<ModalProps> = ({
         {actionLabel && onAction ? (
           <View style={styles.buttonWrap}>
             <Button title={actionLabel} onPress={onAction} loading={actionLoading} />
+            {middleActionLabel && onMiddleAction ? (
+              <View style={styles.secondaryButtonWrap}>
+                <Button title={middleActionLabel} onPress={onMiddleAction} variant="secondary" />
+              </View>
+            ) : null}
             {secondaryActionLabel && onSecondaryAction ? (
               <View style={styles.secondaryButtonWrap}>
                 <Button

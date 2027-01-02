@@ -170,6 +170,9 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
   },
   timerStack: {
+    paddingHorizontal: 8,
+    borderRadius: urTheme.radii.sm,
+    backgroundColor: 'rgba(40, 25, 14, 0.9)',
     flexDirection: 'row',
     alignItems: 'center',
     gap: urTheme.spacing.sm,

@@ -8,11 +8,11 @@ jest.mock('@/logic/engine', () => {
   const actual = jest.requireActual('@/logic/engine');
   return {
     ...actual,
-    rollDice: jest.fn(actual.rollDice),
+    rollThrowFace: jest.fn(actual.rollThrowFace),
   };
 });
 
-const mockedRollDice = engine.rollDice as jest.MockedFunction<typeof engine.rollDice>;
+const mockedRollThrow = engine.rollThrowFace as jest.MockedFunction<typeof engine.rollThrowFace>;
 
 const makeState = (overrides: Partial<GameState> = {}): GameState => {
   const state = engine.createInitialState();
@@ -392,12 +392,12 @@ describe('useGameStore', () => {
   });
 
   it('offline roll() during rolling phase sets rollValue, moves to moving phase, and computes validMoves', () => {
-    mockedRollDice.mockReturnValue(1);
+    mockedRollThrow.mockReturnValue(1);
 
     useGameStore.getState().roll();
 
     const state = useGameStore.getState();
-    expect(mockedRollDice).toHaveBeenCalledTimes(1);
+    expect(mockedRollThrow).toHaveBeenCalledTimes(1);
     expect(state.gameState.phase).toBe('moving');
     expect(state.gameState.rollValue).toBe(1);
     expect(state.validMoves.length).toBeGreaterThan(0);
@@ -405,7 +405,7 @@ describe('useGameStore', () => {
 
   it('offline roll() with no valid moves temporarily enters moving, then skips turn after timeout', () => {
     jest.useFakeTimers();
-    mockedRollDice.mockReturnValue(0);
+    mockedRollThrow.mockReturnValue(0);
 
     useGameStore.getState().roll();
 
@@ -426,7 +426,7 @@ describe('useGameStore', () => {
 
   it('offline roll() with no valid moves does not mutate the prior state history by reference', () => {
     jest.useFakeTimers();
-    mockedRollDice.mockReturnValue(0);
+    mockedRollThrow.mockReturnValue(0);
 
     useGameStore.getState().roll();
     const movingState = useGameStore.getState().gameState;
@@ -435,6 +435,31 @@ describe('useGameStore', () => {
 
     expect(movingState.history).toEqual([]);
     expect(useGameStore.getState().gameState.history).toEqual(['light rolled 0 but had no moves.']);
+  });
+
+  it('a skipped turn from a left match does not touch the next match', () => {
+    jest.useFakeTimers();
+    mockedRollThrow.mockReturnValue(0);
+    useGameStore.setState({ gameState: makeState() });
+    useGameStore.getState().roll();
+    useGameStore.getState().reset();
+
+    const fresh = makeState({ matchConfig: getMatchConfig('gameMode_3_pieces') });
+    useGameStore.setState({ gameState: fresh });
+    jest.advanceTimersByTime(5000);
+
+    expect(useGameStore.getState().gameState).toBe(fresh);
+  });
+
+  it('passTurn() skips only a turn that really has no moves', () => {
+    useGameStore.setState({ gameState: makeState({ phase: 'moving', rollValue: 0 }), validMoves: [] });
+    useGameStore.getState().passTurn();
+    expect(useGameStore.getState().gameState.currentTurn).toBe('dark');
+
+    const rolling = makeState();
+    useGameStore.setState({ gameState: rolling, validMoves: [] });
+    useGameStore.getState().passTurn();
+    expect(useGameStore.getState().gameState).toBe(rolling);
   });
 
   it('offline makeMove() in moving phase applies the move and clears validMoves', () => {

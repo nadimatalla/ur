@@ -460,7 +460,7 @@ export const Dice: React.FC<DiceProps> = ({
       ? `Result: ${displayedResultText}`
       : 'Cast The Dice';
   const subtitle = isSceneRolling
-    ? 'The astragali are in motion'
+    ? 'The dice are rolling'
     : hasSettledResult
       ? 'Result ready'
       : canRoll
@@ -520,7 +520,13 @@ export const Dice: React.FC<DiceProps> = ({
   );
 
   const renderDiceVisual = (sceneStyle?: StyleProp<ViewStyle>) => (
-    <View pointerEvents="none" testID="dice-roll-scene-host" style={[styles.rollSceneViewport, sceneStyle]}>
+    <View
+      pointerEvents="none"
+      testID="dice-roll-scene-host"
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={isSceneRolling ? 'Dice rolling' : resolvedValue !== null ? `Rolled ${resolvedValue}` : 'Dice'}
+      style={[styles.rollSceneViewport, sceneStyle]}>
       <SlotDiceScene
         markedDieSource={diceImageSources.marked}
         unmarkedDieSource={diceImageSources.unmarked}
@@ -542,6 +548,9 @@ export const Dice: React.FC<DiceProps> = ({
         activeOpacity={0.9}
         onLayout={handleLayout}
         testID="dice-roll-button"
+        accessibilityRole="button"
+        accessibilityLabel="Roll the dice"
+        accessibilityState={{ disabled: isRollDisabled }}
         style={[styles.touchable, isMobileCompactStage && styles.mobileStageTouchable, styles.artStageTouchable]}
       >
         <View style={styles.mobileArtStack}>
@@ -605,6 +614,9 @@ export const Dice: React.FC<DiceProps> = ({
       activeOpacity={0.9}
       onLayout={handleLayout}
       testID="dice-roll-button"
+      accessibilityRole="button"
+      accessibilityLabel="Roll the dice"
+      accessibilityState={{ disabled: isRollDisabled }}
       style={[styles.touchable, isStage && styles.stageTouchable, isMobileCompactStage && styles.mobileStageTouchable]}
     >
       <Animated.View testID="dice-roll-button-shell" style={[styles.buttonVisualShell, styles.cardVisualShell, sunkShellStyle, outerShadowStyle, { borderRadius: cardShellBorderRadius }]}>
@@ -909,15 +921,15 @@ const styles = StyleSheet.create({
   },
   compactStageResultLabel: {
     color: 'rgba(246, 219, 163, 0.84)',
-    fontSize: 8,
-    lineHeight: 9,
+    fontSize: 12,
+    lineHeight: 14,
     fontWeight: '700',
     letterSpacing: 0.85,
     textTransform: 'uppercase',
   },
   mobileCompactStageResultLabel: {
-    fontSize: 7,
-    lineHeight: 8,
+    fontSize: 12,
+    lineHeight: 14,
   },
   compactStageResultValue: {
     marginTop: 1,
@@ -947,36 +959,36 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   compactStageTitle: {
-    fontSize: 10,
-    lineHeight: 11,
+    fontSize: 12,
+    lineHeight: 14,
     letterSpacing: 0.65,
     textAlign: 'left',
   },
   mobileCompactStageTitle: {
-    fontSize: 9,
-    lineHeight: 10,
+    fontSize: 12,
+    lineHeight: 14,
     letterSpacing: 0.5,
   },
   subtitle: {
     marginTop: 3,
     color: 'rgba(244, 223, 191, 0.9)',
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 0.35,
   },
   compactSubtitle: {
-    fontSize: 10,
+    fontSize: 12,
     marginTop: 2,
   },
   compactStageSubtitle: {
-    fontSize: 8,
-    lineHeight: 10,
+    fontSize: 12,
+    lineHeight: 14,
     letterSpacing: 0.4,
     marginTop: 1,
     textAlign: 'left',
   },
   mobileCompactStageSubtitle: {
-    fontSize: 7,
-    lineHeight: 9,
+    fontSize: 12,
+    lineHeight: 14,
     letterSpacing: 0.3,
   },
   mobileArtStack: {

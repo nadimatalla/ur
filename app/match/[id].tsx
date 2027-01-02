@@ -17,6 +17,18 @@ import {
   FloatingEmojiReactions,
   type FloatingEmojiReactionItem,
 } from '@/components/game/FloatingEmojiReactions';
+import { describeRoll } from '@/components/game/boardDescriptions';
+import { getMoveSlideDurationMs } from '@/components/game/moveTiming';
+import {
+  getMatchMessage,
+  getNoMoveMessage,
+  getTimeUpMessage,
+  getTurnHint,
+  NO_MOVE_MESSAGE_MS,
+  type MatchMessage,
+} from '@/src/match/matchMessages';
+import { getNextBotDifficulty, getNextGoal, getResultLine, getTryBotLabel } from '@/src/match/matchResult';
+import { MatchMessageBar } from '@/components/game/MatchMessageBar';
 import { GameStageHUD } from '@/components/game/GameStageHUD';
 import {
   computeBoardGapControlLayout,
@@ -130,6 +142,8 @@ import {
   PLAYTHROUGH_TUTORIAL_LESSONS,
   PLAYTHROUGH_TUTORIAL_OPENING_PAGES,
   PLAYTHROUGH_TUTORIAL_SCRIPT,
+  ROYAL_ROAD_LESSON_ID,
+  ROYAL_ROAD_PAGES,
   getPlaythroughTutorialInstruction,
   getPlaythroughTutorialLessonState,
   isPlaythroughTutorialId,
@@ -215,7 +229,6 @@ const MOBILE_WEB_ROLL_BUTTON_SIZE_BOOST = 1.2;
 const MOBILE_WEB_TOP_CHROME_SIZE_SCALE = 0.8;
 const MATCH_CUE_FONT_FAMILY = 'CinzelDecorativeBold';
 const HOURGLASS_HEIGHT_RATIO = 156 / 100;
-const LOCAL_MOVE_HISTORY_RE = /^(light|dark) moved to \d+\. Rosette: (true|false)$/;
 const AUTO_ROLL_DELAY_MS = 550;
 const BOARD_INTRO_FALLBACK_DELAY_MS = 400;
 const TUTORIAL_PACING_MULTIPLIER = 2;
@@ -358,6 +371,9 @@ const resolveFallbackXpRewardPresentation = (params: {
   );
 };
 
+// Shrinks the board so the lesson card fits below it on a phone.
+const ROYAL_ROAD_BOARD_SCALE = 0.6;
+
 const JackpotRollResultText = ({
   active,
   children,
@@ -402,7 +418,7 @@ const JackpotRollResultText = ({
   }, [active, children, glow, shouldUseNativeDriver]);
 
   return (
-    <View pointerEvents="none" style={styles.jackpotRollTextWrap}>
+    <View pointerEvents="none" style={[styles.jackpotRollTextWrap, children ? styles.rollResultPlate : null]}>
       <Animated.Text
         numberOfLines={numberOfLines}
         style={[
@@ -619,7 +635,7 @@ const deriveServerConfirmedTournamentOutcomeFromSnapshot = (
 ): 'champion' | 'runner_up' | 'eliminated' | null =>
   deriveServerConfirmedTournamentOutcome(snapshot?.tournament);
 
-type MatchMomentCueKind = 'play' | 'rosette' | 'opponentJoined' | 'opponentDisconnected' | 'suddenDeath';
+type MatchMomentCueKind = 'play' | 'opponentJoined' | 'opponentDisconnected' | 'suddenDeath';
 type RollButtonLatchPhase = 'idle' | 'awaitingOutcome' | 'awaitingTurnReset';
 type TutorialCoachPhase =
   | 'idle'
@@ -638,14 +654,6 @@ const MATCH_MOMENT_CUES: Record<MatchMomentCueKind, Omit<MatchMomentIndicatorCue
     glow: 'rgba(240, 192, 64, 0.26)',
     background: 'rgba(48, 28, 14, 0.94)',
     durationMs: 1100,
-  },
-  rosette: {
-    message: 'Roll Again!',
-    accent: urTheme.colors.goldGlow,
-    border: 'rgba(246, 214, 151, 0.88)',
-    glow: 'rgba(240, 192, 64, 0.24)',
-    background: 'rgba(29, 31, 50, 0.94)',
-    durationMs: 1300,
   },
   opponentJoined: {
     message: 'Opponent Joined',
@@ -941,11 +949,15 @@ export function GameRoom() {
     setRollCommandSender,
     setMoveCommandSender,
     spectatorPlayerLabels,
+    passTurn,
+    setAutoPassNoMoveTurns,
   } = useGameStore(
     useShallow((state) => ({
       gameState: state.gameState,
       roll: state.roll,
       makeMove: state.makeMove,
+      passTurn: state.passTurn,
+      setAutoPassNoMoveTurns: state.setAutoPassNoMoveTurns,
       validMoves: state.validMoves,
       reset: state.reset,
       userId: state.userId,
@@ -1220,8 +1232,27 @@ export function GameRoom() {
       return didPlayerWin ? 'Opponent disconnected and did not return.' : 'You disconnected and did not return in time.';
     }
 
-    return didPlayerWin ? 'The royal path is yours.' : 'The opponent seized the final lane.';
-  }, [didPlayerWin, hasAssignedColor, localPvPWinnerColor, onlineMatchEnd, pieceCountPerSide, scoreTitles]);
+    const own = resolvedPlayerColor ?? 'light';
+    const line = getResultLine({
+      didWin: didPlayerWin,
+      own: gameState[own].finishedCount,
+      opponent: gameState[own === 'light' ? 'dark' : 'light'].finishedCount,
+      total: pieceCountPerSide,
+    });
+    return isOfflineBotMatch ? `${line}\n\n${getNextGoal(didPlayerWin, resolvedBotDifficulty)}` : line;
+  }, [
+    didPlayerWin,
+    gameState,
+    hasAssignedColor,
+    isOfflineBotMatch,
+    localPvPWinnerColor,
+    onlineMatchEnd,
+    pieceCountPerSide,
+    resolvedBotDifficulty,
+    resolvedPlayerColor,
+    scoreTitles,
+  ]);
+  const nextBotDifficulty = isOfflineBotMatch ? getNextBotDifficulty(didPlayerWin, resolvedBotDifficulty) : null;
   const joinedPlayerCount = useMemo(() => {
     if (isOffline) {
       return 0;
@@ -1463,7 +1494,7 @@ export function GameRoom() {
   const [rollButtonLatchPhase, setRollButtonLatchPhase] = React.useState<RollButtonLatchPhase>('idle');
   const [hasActiveBoardMoveAnimation, setHasActiveBoardMoveAnimation] = React.useState(false);
   const [heldRollDisplay, setHeldRollDisplay] = React.useState<HeldRollDisplay | null>(null);
-  const [showScoreBanner, setShowScoreBanner] = React.useState(false);
+  const [matchMessage, setMatchMessage] = React.useState<MatchMessage | null>(null);
   const [musicEnabled, setMusicEnabled] = React.useState(true);
   const [musicVolume, setMusicVolume] = React.useState(1);
   const [sfxEnabled, setSfxEnabled] = React.useState(true);
@@ -1514,6 +1545,8 @@ export function GameRoom() {
   const [tutorialCoachPhase, setTutorialCoachPhase] = React.useState<TutorialCoachPhase>('idle');
   const [tutorialCoachInterlude, setTutorialCoachInterlude] = React.useState<TutorialResultModalContent | null>(null);
   const [tutorialForcedNoMove, setTutorialForcedNoMove] = React.useState(false);
+  const [royalRoadPageIndex, setRoyalRoadPageIndex] = React.useState(0);
+  const [isTimerChoiceVisible, setIsTimerChoiceVisible] = React.useState(false);
   const [tutorialPinnedObjectiveBanner, setTutorialPinnedObjectiveBanner] = React.useState<string | null>(null);
   const [tutorialLessonIndex, setTutorialLessonIndex] = React.useState(0);
   const [tutorialScriptStepIndex, setTutorialScriptStepIndex] = React.useState(0);
@@ -1552,8 +1585,7 @@ export function GameRoom() {
   const heldRollResultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHeldRollDisplayRef = useRef<HeldRollDisplay | null>(null);
   const autoRollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scoreBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const offlineBotSelectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const matchMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const turnTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tutorialProgressTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const forceMoveAfterRollRef = useRef(false);
@@ -1595,6 +1627,7 @@ export function GameRoom() {
   activeRouteMatchIdRef.current = matchId ?? null;
   const previousGameState = previousStateRef.current.state;
   const isBotRollVisualPending =
+    diceAnimationEnabled &&
     isOfflineBotMatch &&
     previousStateRef.current.matchId === (matchId ?? null) &&
     previousGameState.currentTurn === 'dark' &&
@@ -1820,11 +1853,17 @@ export function GameRoom() {
     tutorialCoachPhase === 'completion';
   const tutorialOpeningPage =
     PLAYTHROUGH_TUTORIAL_OPENING_PAGES[tutorialOpeningPageIndex] ?? PLAYTHROUGH_TUTORIAL_OPENING_PAGES[0];
+  const royalRoadPage =
+    tutorialCoachPhase === 'lesson_result' && tutorialLesson?.id === ROYAL_ROAD_LESSON_ID
+      ? ROYAL_ROAD_PAGES[royalRoadPageIndex]
+      : null;
   const tutorialCoachEyebrow =
     tutorialCoachPhase === 'opening'
       ? tutorialOpeningPage.eyebrow
       : tutorialCoachPhase === 'interlude'
         ? tutorialCoachInterlude?.eyebrow
+      : royalRoadPage
+        ? `${royalRoadPageIndex + 1} of ${ROYAL_ROAD_PAGES.length}`
       : undefined;
   const tutorialCoachTitle =
     tutorialCoachPhase === 'opening'
@@ -1832,7 +1871,7 @@ export function GameRoom() {
       : tutorialCoachPhase === 'interlude'
         ? tutorialCoachInterlude?.title ?? ''
       : tutorialCoachPhase === 'lesson_result' && tutorialLesson
-        ? tutorialLesson.title
+        ? royalRoadPage?.title ?? tutorialLesson.title
         : tutorialCoachPhase === 'completion'
           ? PLAYTHROUGH_TUTORIAL_COMPLETION_MODAL.title
         : '';
@@ -1842,7 +1881,7 @@ export function GameRoom() {
       : tutorialCoachPhase === 'interlude'
         ? tutorialCoachInterlude?.body ?? ''
       : tutorialCoachPhase === 'lesson_result' && tutorialLesson
-        ? tutorialLesson.implication
+        ? royalRoadPage?.body ?? tutorialLesson.implication
         : tutorialCoachPhase === 'completion'
           ? PLAYTHROUGH_TUTORIAL_COMPLETION_MODAL.body
         : '';
@@ -2650,6 +2689,11 @@ export function GameRoom() {
       return;
     }
 
+    if (royalRoadPage && royalRoadPageIndex < ROYAL_ROAD_PAGES.length - 1) {
+      setRoyalRoadPageIndex(royalRoadPageIndex + 1);
+      return;
+    }
+
     if (tutorialCoachPhase === 'lesson_result') {
       const nextIndex = tutorialLessonIndex + 1;
 
@@ -2668,7 +2712,14 @@ export function GameRoom() {
       clearTutorialProgressTimers();
       setTutorialCoachPhase('freeplay');
     }
-  }, [clearTutorialProgressTimers, tutorialCoachPhase, tutorialLessonIndex, tutorialOpeningPageIndex]);
+  }, [
+    clearTutorialProgressTimers,
+    royalRoadPage,
+    royalRoadPageIndex,
+    tutorialCoachPhase,
+    tutorialLessonIndex,
+    tutorialOpeningPageIndex,
+  ]);
 
   const triggerLocalRoll = React.useCallback((options?: { autoTriggered?: boolean }) => {
     if (showRulesIntroModal || !introsComplete || !canRoll || isRollingVisualActive || rollButtonLatchPhase !== 'idle') {
@@ -2709,6 +2760,72 @@ export function GameRoom() {
     introsComplete,
     isRollingVisualActive,
   ]);
+
+  // Offline, this screen decides when a turn with no legal move passes: once the player has read why.
+  useEffect(() => {
+    if (!isOffline) {
+      return;
+    }
+
+    setAutoPassNoMoveTurns(false);
+    return () => setAutoPassNoMoveTurns(true);
+  }, [isOffline, setAutoPassNoMoveTurns]);
+  const isWaitingToPassTurn =
+    isOffline &&
+    !isScriptedTutorialPhase &&
+    introsComplete &&
+    gameState.phase === 'moving' &&
+    gameState.rollValue !== null &&
+    gameState.winner === null &&
+    validMoves.length === 0 &&
+    !isRollingVisualActive;
+  useEffect(() => {
+    if (!isWaitingToPassTurn) {
+      return;
+    }
+
+    const timer = setTimeout(passTurn, NO_MOVE_MESSAGE_MS);
+    return () => clearTimeout(timer);
+  }, [isWaitingToPassTurn, passTurn]);
+
+  const isChoosingTimer =
+    isTimerChoiceVisible && isOfflineBotMatch && introsComplete && !isScriptedTutorialPhase && !tutorialCoachVisible &&
+    gameState.winner === null;
+  const messageViewer = isSpectatorMode || isOfflineLocalPvPMatch ? null : resolvedPlayerColor;
+  const showMatchMessage = React.useCallback((message: MatchMessage | null, delayMs = 0) => {
+    if (matchMessageTimerRef.current) {
+      clearTimeout(matchMessageTimerRef.current);
+      matchMessageTimerRef.current = null;
+    }
+
+    if (!message) {
+      setMatchMessage(null);
+      return;
+    }
+
+    matchMessageTimerRef.current = setTimeout(() => {
+      setMatchMessage(message);
+      matchMessageTimerRef.current = setTimeout(() => {
+        matchMessageTimerRef.current = null;
+        setMatchMessage(null);
+      }, message.durationMs);
+    }, delayMs);
+  }, []);
+  useEffect(() => () => showMatchMessage(null), [matchId, showMatchMessage]);
+  const isTimeUpMoveRef = useRef(false);
+  // Derived rather than stored, so it appears on the frame the dice stop.
+  const visibleMatchMessage = isWaitingToPassTurn
+    ? getNoMoveMessage(gameState, gameState.rollValue ?? 0, { viewer: messageViewer })
+    : matchMessage;
+  const turnHint = isRollingVisualActive
+    ? 'Rolling...'
+    : isOfflineBotMatch || isOfflineLocalPvPMatch || isOnlineInteractionReady || isSpectatorMode
+      ? getTurnHint(gameState, { viewer: messageViewer, canMove: validMoves.length > 0 })
+      : null;
+  const matchMessageAnnouncement =
+    !visibleMatchMessage && isMyTurn && !isRollingVisualActive && gameState.phase === 'moving' && validMoves.length > 0
+      ? describeRoll(gameState, validMoves)
+      : null;
 
   const setLiveMatchCue = React.useCallback((cue: MatchMomentIndicatorCue | null) => {
     activeMatchCueRef.current = cue;
@@ -2891,7 +3008,9 @@ export function GameRoom() {
   }, []);
 
   useGameLoop({
-    enabled: isOfflineBotMatch && !isScriptedTutorialPhase && introsComplete && !showRulesIntroModal,
+    enabled: isOfflineBotMatch && !isScriptedTutorialPhase && !isChoosingTimer && introsComplete && !showRulesIntroModal,
+    isBoardBusy: hasActiveBoardMoveAnimation,
+    isRolling: isRollingVisualActive,
     onBotSelectPiece: handleBotSelectedPiece,
   });
   useEffect(() => {
@@ -3280,7 +3399,7 @@ export function GameRoom() {
     [didPlayerWin, finalizeExitMatchToHome, runScreenTransition],
   );
 
-  const handleOfflineBotPlayAgain = React.useCallback(() => {
+  const handleOfflineBotPlayAgain = React.useCallback((difficulty = resolvedBotDifficulty) => {
     if (!isOfflineBotMatch) {
       return;
     }
@@ -3299,7 +3418,7 @@ export function GameRoom() {
         id: nextLocalMatchId,
         offline: true,
         modeId: effectiveMatchConfig.modeId,
-        botDifficulty: resolvedBotDifficulty,
+        botDifficulty: difficulty,
       }) as never,
     );
   }, [effectiveMatchConfig.modeId, isOfflineBotMatch, reset, resolvedBotDifficulty, router]);
@@ -4101,6 +4220,7 @@ export function GameRoom() {
       !isOfflineBotMatch ||
       !introsComplete ||
       isScriptedTutorialPhase ||
+      isChoosingTimer ||
       !botTimerEnabled ||
       !isOpponentReadyToPlay ||
       !isMyTurn ||
@@ -4134,6 +4254,7 @@ export function GameRoom() {
 
       if (liveState.phase === 'moving' && liveValidMoves.length > 0) {
         forceMoveAfterRollRef.current = false;
+        isTimeUpMoveRef.current = true;
         useGameStore.getState().makeMove(liveValidMoves[0]);
       }
     }, visualTurnTimerDurationMs);
@@ -4146,6 +4267,7 @@ export function GameRoom() {
     };
   }, [
     botTimerEnabled,
+    isChoosingTimer,
     gameState.phase,
     gameState.winner,
     isOpponentReadyToPlay,
@@ -4221,6 +4343,7 @@ export function GameRoom() {
     }
 
     forceMoveAfterRollRef.current = false;
+    isTimeUpMoveRef.current = true;
     makeMove(validMoves[0]);
   }, [gameState.phase, gameState.winner, isMyTurn, isOfflineBotMatch, isOpponentReadyToPlay, makeMove, validMoves]);
   useEffect(() => {
@@ -4704,9 +4827,6 @@ export function GameRoom() {
         clearTimeout(autoRollTimerRef.current);
         autoRollTimerRef.current = null;
       }
-      if (scoreBannerTimerRef.current) {
-        clearTimeout(scoreBannerTimerRef.current);
-      }
     };
   }, [clearHeldRollResult, clearRollTimer]);
   useEffect(() => {
@@ -4736,6 +4856,7 @@ export function GameRoom() {
         setSfxVolume(audioPreferences.sfxVolume);
         setAnnouncementCuesEnabled(matchPreferences.announcementCuesEnabled);
         setBotTimerEnabled(matchPreferences.timerEnabled);
+        setIsTimerChoiceVisible(matchPreferences.timerChoiceMade === false);
         setTurnTimerSeconds(matchPreferences.timerDurationSeconds);
         setDiceAnimationEnabled(matchPreferences.diceAnimationEnabled);
         setDiceAnimationSpeed(matchPreferences.diceAnimationSpeed);
@@ -4814,7 +4935,7 @@ export function GameRoom() {
     if (newHistoryEntries.length > 0) {
       for (const entry of newHistoryEntries) {
         const noMoveRollValue = getNoMoveRollValueFromHistoryEntry(entry);
-        if (noMoveRollValue !== null && !useAuthoritativeRollDisplay) {
+        if (noMoveRollValue !== null && !useAuthoritativeRollDisplay && !isOffline) {
           const heldDisplay = {
             value: noMoveRollValue,
             label: noMoveRollValue > 0 ? 'No Move' : null,
@@ -4833,14 +4954,19 @@ export function GameRoom() {
           void gameAudio.play('move');
         }
 
-        if (!playerColor) {
-          continue;
-        }
+      }
 
-        const moveMatch = entry.match(LOCAL_MOVE_HISTORY_RE);
-        if (moveMatch && moveMatch[1] === playerColor && moveMatch[2] === 'true') {
-          enqueueMatchCue('rosette');
-        }
+      // Offline, the reason for a lost turn was already on screen before the turn passed.
+      const wasPassedHere = isOffline && newHistoryEntries.every((entry) => getNoMoveRollValueFromHistoryEntry(entry) !== null);
+      if (!isScriptedTutorialPhase && !wasPassedHere) {
+        const wasTimeUp = isTimeUpMoveRef.current;
+        isTimeUpMoveRef.current = false;
+        showMatchMessage(
+          wasTimeUp
+            ? getTimeUpMessage(previous.currentTurn)
+            : getMatchMessage(previous, gameState, newHistoryEntries, { viewer: messageViewer }),
+          wasTimeUp ? 0 : getMoveSlideDurationMs(previous.rollValue ?? 0),
+        );
       }
     }
 
@@ -4849,24 +4975,6 @@ export function GameRoom() {
       gameState.dark.finishedCount > previous.dark.finishedCount
     ) {
       void gameAudio.play('score');
-
-      if (hasAssignedColor) {
-        const didIScore =
-          playerColor === 'light'
-            ? gameState.light.finishedCount > previous.light.finishedCount
-            : gameState.dark.finishedCount > previous.dark.finishedCount;
-
-        if (didIScore) {
-          setShowScoreBanner(true);
-          if (scoreBannerTimerRef.current) {
-            clearTimeout(scoreBannerTimerRef.current);
-          }
-          scoreBannerTimerRef.current = setTimeout(() => {
-            setShowScoreBanner(false);
-            scoreBannerTimerRef.current = null;
-          }, 1500);
-        }
-      }
     }
 
     if (!isSuddenDeathState(previous) && isSuddenDeathState(gameState)) {
@@ -4880,6 +4988,9 @@ export function GameRoom() {
 
     previousStateRef.current = { matchId: matchId ?? null, state: gameState, historyCount: effectiveHistoryCount };
   }, [
+    isScriptedTutorialPhase,
+    messageViewer,
+    showMatchMessage,
     didPlayerWin,
     enqueueMatchCue,
     effectiveHistoryCount,
@@ -5015,7 +5126,8 @@ export function GameRoom() {
     }
 
     setBotTimerEnabled(enabled);
-    await updateMatchPreferences({ timerEnabled: enabled });
+    setIsTimerChoiceVisible(false);
+    await updateMatchPreferences({ timerEnabled: enabled, timerChoiceMade: true });
   };
 
   const handleSetTurnTimerDuration = async (seconds: TurnTimerSeconds) => {
@@ -5731,7 +5843,7 @@ export function GameRoom() {
     !SHOULD_BYPASS_CINEMATIC_INTROS &&
     !hasPlayedReserveCascadeIntro &&
     hasMeasuredReserveTargets;
-  const isTurnTimerVisible = introsComplete && !isScriptedTutorialPhase && botTimerEnabled;
+  const isTurnTimerVisible = introsComplete && !isScriptedTutorialPhase && !isChoosingTimer && botTimerEnabled;
   const isVisualTurnTimerRunning =
     isTurnTimerVisible &&
     gameState.phase !== 'ended' &&
@@ -5979,7 +6091,13 @@ export function GameRoom() {
       onLayout={syncBoardTargetFrame}
       style={[
         styles.liveBoardMeasure,
-        isMobileLayout && { transform: [{ translateY: mobileBoardVisualOffset }] },
+        isMobileLayout && {
+          transform: [
+            { translateY: mobileBoardVisualOffset },
+            ...(royalRoadPage ? [{ scale: ROYAL_ROAD_BOARD_SCALE }] : []),
+          ],
+          transformOrigin: 'top',
+        },
       ]}
     >
       <View
@@ -6004,6 +6122,7 @@ export function GameRoom() {
           allowInteraction={!isSpectatorMode && isOnlineInteractionReady}
           freezeMotion={shouldFreezeForfeitMotion}
           onAnimatedMoveStateChange={handleBoardAnimatedMoveStateChange}
+          pathGuide={royalRoadPage?.guide ?? null}
           boardScale={boardScale}
           orientation="vertical"
           onBoardImageLayout={handleLiveBoardImageLayout}
@@ -6527,6 +6646,7 @@ export function GameRoom() {
               numberOfLines={1}
               style={[
                 styles.topChromeTitle,
+                matchTitle ? styles.topChromeTitlePlate : null,
                 (isMobileLayout || isWebLayout) && styles.topChromeTitleMobile,
                 useInlineTopChromeLayout && styles.topChromeTitleInlineMobile,
                 isMobileWebLayout && styles.topChromeTitleCompact,
@@ -7256,13 +7376,16 @@ export function GameRoom() {
         }}
       />
 
-      {introsComplete && showScoreBanner && (
-        <View pointerEvents="none" style={styles.scoreBannerWrap}>
-          <View style={styles.scoreBanner}>
-            <Text style={styles.scoreBannerText}>You scored another point!</Text>
-          </View>
-        </View>
-      )}
+      {introsComplete && !isScriptedTutorialPhase && !tutorialCoachVisible && gameState.winner === null ? (
+        <MatchMessageBar
+          text={visibleMatchMessage?.text ?? turnHint}
+          side={(visibleMatchMessage?.actor ?? gameState.currentTurn) === (messageViewer ?? 'light') ? 'left' : 'right'}
+          isEvent={visibleMatchMessage !== null}
+          announcement={matchMessageAnnouncement}
+          bottomInset={insets.bottom}
+          isNarrow={isMobileLayout}
+        />
+      ) : null}
 
       {introsComplete ? (
         <MatchMomentIndicator
@@ -7291,6 +7414,20 @@ export function GameRoom() {
       ) : null}
 
       <Modal
+        visible={isChoosingTimer}
+        title="Play with a timer?"
+        message={`With the timer on, you have ${turnTimerSeconds} seconds per turn. If time runs out, we move for you. You can change this in Settings.`}
+        actionLabel="No timer"
+        onAction={() => {
+          void handleToggleBotTimer(false);
+        }}
+        secondaryActionLabel="Use the timer"
+        onSecondaryAction={() => {
+          void handleToggleBotTimer(true);
+        }}
+      />
+
+      <Modal
         visible={shouldRenderResultModal}
         title={isTournamentMatch ? tournamentResultModalTitle : winModalTitle}
         message={isTournamentMatch ? tournamentResultModalMessage : winModalMessage}
@@ -7300,9 +7437,11 @@ export function GameRoom() {
           showTournamentAdvanceResolutionModal || showTournamentFallbackPendingModal
             ? undefined
             : isOfflineBotMatch
-              ? handleOfflineBotPlayAgain
+              ? () => handleOfflineBotPlayAgain()
               : handleExit
         }
+        middleActionLabel={nextBotDifficulty ? getTryBotLabel(nextBotDifficulty) : undefined}
+        onMiddleAction={nextBotDifficulty ? () => handleOfflineBotPlayAgain(nextBotDifficulty) : undefined}
         secondaryActionLabel={isOfflineBotMatch ? resultModalActionLabel : undefined}
         onSecondaryAction={
           isOfflineBotMatch && !showTournamentAdvanceResolutionModal && !showTournamentFallbackPendingModal
@@ -7409,6 +7548,8 @@ export function GameRoom() {
         title={tutorialCoachTitle}
         body={tutorialCoachBody}
         actionLabel={tutorialCoachActionLabel}
+        showsBoard={royalRoadPage !== null}
+        onBack={royalRoadPage && royalRoadPageIndex > 0 ? () => setRoyalRoadPageIndex(royalRoadPageIndex - 1) : undefined}
         placement={tutorialCoachPhase === 'lesson_result' ? tutorialLesson?.coachPlacement ?? 'center' : 'center'}
         onContinue={handleContinueTutorialCoach}
       />
@@ -7441,7 +7582,7 @@ const styles = StyleSheet.create({
   rematchEyebrow: {
     ...urTypography.label,
     color: '#F4D9A8',
-    fontSize: 10,
+    fontSize: 12,
     marginBottom: 6,
   },
   rematchBodyText: {
@@ -7532,7 +7673,7 @@ const styles = StyleSheet.create({
   onlineStatusPillText: {
     ...urTypography.label,
     color: urTheme.colors.parchment,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 14,
     letterSpacing: 0.4,
     textAlign: 'center',
@@ -7567,7 +7708,7 @@ const styles = StyleSheet.create({
   mobileMatchStatusPopoverText: {
     ...urTypography.label,
     color: urTheme.colors.parchment,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 15,
     letterSpacing: 0.35,
     textAlign: 'center',
@@ -7672,17 +7813,17 @@ const styles = StyleSheet.create({
   },
   tutorialObjectiveText: {
     color: '#F7E9CD',
-    fontSize: 12,
+    fontSize: 14,
     lineHeight: 18,
     textAlign: 'center',
   },
   tutorialObjectiveTextMobileWeb: {
-    fontSize: 11,
-    lineHeight: 14,
+    fontSize: 14,
+    lineHeight: 17,
   },
   tutorialObjectiveTextInlineMobileWeb: {
-    fontSize: 10,
-    lineHeight: 12,
+    fontSize: 12,
+    lineHeight: 14,
   },
   topChrome: {
     position: 'absolute',
@@ -7787,6 +7928,15 @@ const styles = StyleSheet.create({
   topChromeExitSpacer: {
     opacity: 0,
   },
+  topChromeTitlePlate: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: urTheme.radii.sm,
+    backgroundColor: 'rgba(40, 25, 14, 0.9)',
+    overflow: 'hidden',
+  },
   topChromeTitle: {
     ...urTypography.label,
     color: TOP_CHROME_ACCENT,
@@ -7831,6 +7981,8 @@ const styles = StyleSheet.create({
   },
   scoreRowOverlay: {
     position: 'absolute',
+    // Full width plus the side insets would push the right-hand score off the screen.
+    width: 'auto',
     left: urTheme.spacing.xs,
     right: urTheme.spacing.xs,
     zIndex: 5,
@@ -7937,6 +8089,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: urTheme.spacing.xs,
+  },
+  rollResultPlate: {
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    borderRadius: urTheme.radii.md,
+    backgroundColor: 'rgba(40, 25, 14, 0.9)',
   },
   jackpotRollTextWrap: {
     position: 'relative',
@@ -8138,20 +8296,20 @@ const styles = StyleSheet.create({
   topMenuInfoLabel: {
     ...urTypography.label,
     color: 'rgba(243, 223, 194, 0.72)',
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 0.6,
   },
   topMenuInfoValue: {
     ...urTypography.label,
     color: '#F3DFC2',
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 0.4,
     marginTop: 2,
   },
   topMenuLabel: {
     ...urTypography.label,
     color: '#F3DFC2',
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 0.7,
   },
   boardCard: {
@@ -8172,33 +8330,5 @@ const styles = StyleSheet.create({
   },
   liveBoardHidden: {
     opacity: 0,
-  },
-  scoreBannerWrap: {
-    position: 'absolute',
-    top: urTheme.spacing.lg,
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-    zIndex: 20,
-  },
-  scoreBanner: {
-    borderRadius: urTheme.radii.pill,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 220, 146, 0.86)',
-    backgroundColor: 'rgba(27, 39, 23, 0.93)',
-    paddingHorizontal: urTheme.spacing.md,
-    paddingVertical: urTheme.spacing.xs,
-    ...boxShadow({
-      color: urTheme.colors.glow,
-      opacity: 0.44,
-      blurRadius: 12,
-      elevation: 9,
-    }),
-  },
-  scoreBannerText: {
-    ...urTypography.label,
-    fontSize: 12,
-    color: 'rgba(231, 255, 214, 0.97)',
-    letterSpacing: 0.4,
   },
 });

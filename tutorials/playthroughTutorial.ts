@@ -46,6 +46,31 @@ type PlaythroughTutorialLessonSpec = {
   showResultModal?: boolean;
 };
 
+/** The Royal Road lesson, one idea at a time, each drawn on the board behind the card. */
+export const ROYAL_ROAD_PAGES = [
+  {
+    guide: 'paths',
+    title: 'Step onto the Royal Road',
+    body: 'Your path is highlighted in blue. This is the path your checkers will take. Your opponent’s path is in orange.',
+  },
+  {
+    guide: 'finish',
+    title: 'Reach the End',
+    body: 'Your checkers must reach the end of the path and exit the board to score. First player to score all seven of their checkers wins!',
+  },
+  {
+    guide: 'shared',
+    title: 'The Shared Middle',
+    body: 'Within the middle column, your opponent can land on your checker to capture it, which removes it from play and sends it back to your tray.',
+  },
+  {
+    guide: 'rosette',
+    title: 'The Safe Rosette',
+    body: 'The rosette tile is a safe spot. While a checker is here, it can’t be removed from play!',
+  },
+] as const;
+export const ROYAL_ROAD_LESSON_ID = 'enter-war-zone';
+
 export type PlaythroughTutorialLesson = PlaythroughTutorialLessonSpec & {
   startFrameIndex: number;
   rollStepIndex: number;

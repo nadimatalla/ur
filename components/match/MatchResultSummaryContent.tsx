@@ -163,7 +163,7 @@ const styles = StyleSheet.create({
   privateRewardLabelText: {
     ...urTypography.label,
     color: 'rgba(216, 232, 251, 0.96)',
-    fontSize: 11,
+    fontSize: 12,
     textAlign: 'center',
   },
   tournamentRewardCard: {
@@ -179,7 +179,7 @@ const styles = StyleSheet.create({
   tournamentRewardEyebrow: {
     ...urTypography.label,
     color: '#F4D9A8',
-    fontSize: 10,
+    fontSize: 12,
   },
   tournamentRewardStats: {
     flexDirection: 'row',
@@ -206,7 +206,7 @@ const styles = StyleSheet.create({
   tournamentRewardStatLabel: {
     ...urTypography.label,
     color: 'rgba(216, 232, 251, 0.74)',
-    fontSize: 10,
+    fontSize: 12,
   },
   tournamentRewardStatValue: {
     ...urTypography.subtitle,
@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
   },
   tournamentRewardStatDetail: {
     color: 'rgba(247, 229, 203, 0.72)',
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 15,
   },
   tournamentCountdownText: {

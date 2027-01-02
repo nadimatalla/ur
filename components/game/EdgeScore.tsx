@@ -149,7 +149,7 @@ export const EdgeScore: React.FC<EdgeScoreProps> = ({
 
       <View style={[styles.content, isRightAligned && styles.rightContent, contentRankOffsetStyle]}>
         <Text
-          adjustsFontSizeToFit
+          maxFontSizeMultiplier={1.3}
           numberOfLines={1}
           style={[
             styles.label,
@@ -264,21 +264,21 @@ const styles = StyleSheet.create({
   label: {
     ...urTypography.label,
     color: 'rgba(241, 230, 208, 0.86)',
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 1.5,
   },
   namedLabel: {
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 0.45,
   },
   mobileLabel: {
-    fontSize: 7,
-    lineHeight: 10,
-    letterSpacing: 1.15,
+    fontSize: 12,
+    lineHeight: 15,
+    letterSpacing: 0.4,
   },
   mobileNamedLabel: {
-    fontSize: 8,
-    letterSpacing: 0.25,
+    fontSize: 12,
+    letterSpacing: 0,
   },
   scoreRow: {
     marginTop: 4,
