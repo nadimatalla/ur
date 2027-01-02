@@ -43,7 +43,7 @@ describe('getBoardPieceRenderMetrics', () => {
     expect(offsets[7]).toBeLessThan(offsets[6]);
   });
 
-  it('aligns every vertical lane to the right-lane baseline anchor in both axes', () => {
+  it('keeps the three vertical lanes level, with the outer ones nudged outwards', () => {
     const displayRows = Array.from({ length: 8 }, (_, col) => col);
 
     displayRows.forEach((col) => {
@@ -66,8 +66,10 @@ describe('getBoardPieceRenderMetrics', () => {
         row: 0,
       });
 
-      expect(leftLaneOffset).toEqual(rightLaneOffset);
-      expect(centerLaneOffset).toEqual(rightLaneOffset);
+      expect(leftLaneOffset.y).toBe(rightLaneOffset.y);
+      expect(centerLaneOffset.y).toBe(rightLaneOffset.y);
+      expect(centerLaneOffset.x - leftLaneOffset.x).toBe(3);
+      expect(rightLaneOffset.x - centerLaneOffset.x).toBe(5);
     });
   });
 
@@ -103,9 +105,9 @@ describe('getBoardPieceRenderMetrics', () => {
 
     expect(leftOuter.width).toBeGreaterThan(centerLane.width);
     expect(bottomOuter.height).not.toBe(centerLane.height);
-    expect(leftOuter.centerX).toBe(50);
+    expect(leftOuter.centerX).toBe(47);
     expect(centerLane.centerX).toBe(51);
-    expect(bottomOuter.centerX).toBe(51);
+    expect(bottomOuter.centerX).toBe(56);
     expect(leftOuter.centerY).toBe(48);
     expect(centerLane.centerY).toBe(49);
     expect(bottomOuter.centerY).toBe(42);

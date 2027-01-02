@@ -108,11 +108,8 @@ const mockedProcessCompletedAuthoritativeTournamentMatch =
 const mockedMaybeAutoFinalizeTournamentRunById =
   maybeAutoFinalizeTournamentRunById as jest.MockedFunction<typeof maybeAutoFinalizeTournamentRunById>;
 const TOURNAMENT_VARIANTS = [
-  { modeId: 'gameMode_1_piece', label: 'Pure Luck' },
   { modeId: 'gameMode_3_pieces', label: 'Race' },
   { modeId: 'gameMode_finkel_rules', label: 'Finkel Rules' },
-  { modeId: 'gameMode_capture', label: 'Capture' },
-  { modeId: 'gameMode_full_path', label: 'Extended Path' },
   { modeId: 'standard', label: 'Quick Play' },
 ] as const;
 
@@ -286,6 +283,21 @@ describe('tournament match result synchronization', () => {
         experimental: false,
       }),
     );
+    },
+  );
+
+  it.each(['gameMode_1_piece', 'gameMode_capture', 'gameMode_full_path'])(
+    'refuses a tournament match in %s, which is not offered online',
+    (modeId) => {
+      const runtime = globalThis as RuntimeGlobals;
+      expect(() =>
+        runtime.matchInit({ matchId: 'match-variant' }, createLogger(), createNakama(), {
+          playerIds: ['user-light', 'user-dark'],
+          modeId,
+          tournamentRunId: 'run-1',
+          tournamentId: 'tour-1',
+        }),
+      ).toThrow('Unsupported game mode');
     },
   );
 
@@ -1249,7 +1261,7 @@ describe('tournament match result synchronization', () => {
 
     const initialized = runtime.matchInit(ctx, logger, nk, {
       playerIds: ['user-light', 'user-dark'],
-      modeId: 'gameMode_1_piece',
+      modeId: 'gameMode_3_pieces',
       rankedMatch: false,
       casualMatch: false,
       botMatch: false,

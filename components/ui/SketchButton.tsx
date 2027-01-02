@@ -1,3 +1,4 @@
+import type { HoverableState } from '@/components/ui/pressableState';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import React from 'react';
 import {
@@ -18,24 +19,18 @@ import { CTA_BUTTON_VISIBLE_IMAGE_STYLE } from '@/components/ui/buttonArt';
 const ctaButtonArt = require('../../assets/buttons/cta_button.png');
 const settingsButtonArt = require('../../assets/buttons/settings_button_square.png');
 
-const SKETCH_BUTTON_IMAGE_SHADOW_STYLE: ImageStyle = Platform.select<ImageStyle>({
-  web: {},
-  default: {
-    shadowColor: 'rgba(0, 0, 0, 0.24)',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.35,
-    shadowRadius: 1.5,
-    elevation: 2,
-  },
-}) ?? {};
+const SKETCH_BUTTON_IMAGE_SHADOW_STYLE = (Platform.OS === 'web' ? {} : {
+  shadowColor: 'rgba(0, 0, 0, 0.24)',
+  shadowOffset: { width: 0, height: 1 },
+  shadowOpacity: 0.35,
+  shadowRadius: 1.5,
+  elevation: 2,
+}) as ImageStyle;
 
-const SKETCH_BUTTON_IMAGE_SHADOW_PRESSED_STYLE: ImageStyle = Platform.select<ImageStyle>({
-  web: {},
-  default: {
-    shadowOpacity: 0.2,
-    elevation: 1,
-  },
-}) ?? {};
+const SKETCH_BUTTON_IMAGE_SHADOW_PRESSED_STYLE = (Platform.OS === 'web' ? {} : {
+  shadowOpacity: 0.2,
+  elevation: 1,
+}) as ImageStyle;
 
 type SketchButtonProps = {
   label: string;
@@ -88,7 +83,7 @@ export function SketchButton({
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed, hovered }) => [
+      style={({ pressed, hovered }: HoverableState) => [
         styles.pressable,
         iconOnly ? styles.pressableIconOnly : wide ? styles.pressableWide : styles.pressableCompact,
         iconOnly

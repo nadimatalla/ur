@@ -12,6 +12,7 @@ jest.mock('expo-router', () => ({
   Stack: {
     Screen: () => null,
   },
+  useRouter: () => ({ back: jest.fn(), push: jest.fn(), replace: jest.fn() }),
 }));
 
 jest.mock('@/src/store/StoreProvider', () => ({

@@ -1,3 +1,4 @@
+import type { HoverableState } from '@/components/ui/pressableState';
 import React from 'react'
 import {
   ActivityIndicator,
@@ -183,7 +184,7 @@ export function FeedbackComposerModal({
             accessibilityLabel="Send feedback"
             disabled={isSubmitting}
             onPress={() => { void handleSubmit() }}
-            style={({ pressed, hovered }) => [
+            style={({ pressed, hovered }: HoverableState) => [
               styles.button,
               hovered && !isSubmitting ? styles.buttonHovered : null,
               pressed && !isSubmitting ? styles.buttonPressed : null,
@@ -218,7 +219,7 @@ export function FeedbackComposerModal({
             accessibilityRole="button"
             accessibilityLabel="Cancel"
             onPress={onClose}
-            style={({ pressed, hovered }) => [
+            style={({ pressed, hovered }: HoverableState) => [
               styles.button,
               hovered ? styles.buttonHovered : null,
               pressed ? styles.buttonPressed : null,
