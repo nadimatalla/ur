@@ -16,6 +16,7 @@ describe('resolveMatchStageViewportMode', () => {
   it('keeps phones on the mobile layout', () => {
     expect(resolveMatchStageViewportMode({ width: 390, height: 844 })).toEqual({
       isMobileHandset: true,
+      isPhoneLandscape: false,
       isTabletLandscape: false,
       isTabletPortrait: false,
       isTabletViewport: false,
@@ -28,6 +29,7 @@ describe('resolveMatchStageViewportMode', () => {
   it('routes tablet portrait through the mobile layout path', () => {
     expect(resolveMatchStageViewportMode({ width: 834, height: 1194 })).toEqual({
       isMobileHandset: false,
+      isPhoneLandscape: false,
       isTabletLandscape: false,
       isTabletPortrait: true,
       isTabletViewport: true,
@@ -37,9 +39,22 @@ describe('resolveMatchStageViewportMode', () => {
     });
   });
 
+  it.each([
+    [667, 375],
+    [844, 390],
+    [932, 430],
+  ])('gives a phone held sideways (%i by %i) its own wide layout', (width, height) => {
+    expect(resolveMatchStageViewportMode({ width, height })).toMatchObject({
+      isPhoneLandscape: true,
+      useMobileLayout: false,
+      useSideColumns: true,
+    });
+  });
+
   it('keeps tablet landscape on the wide layout path', () => {
     expect(resolveMatchStageViewportMode({ width: 1194, height: 834 })).toEqual({
       isMobileHandset: false,
+      isPhoneLandscape: false,
       isTabletLandscape: true,
       isTabletPortrait: false,
       isTabletViewport: true,
@@ -52,6 +67,7 @@ describe('resolveMatchStageViewportMode', () => {
   it('treats desktop viewports as wide layouts without tablet overrides', () => {
     expect(resolveMatchStageViewportMode({ width: 1440, height: 900 })).toEqual({
       isMobileHandset: false,
+      isPhoneLandscape: false,
       isTabletLandscape: false,
       isTabletPortrait: false,
       isTabletViewport: false,

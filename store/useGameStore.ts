@@ -90,9 +90,24 @@ interface GameStore {
   setMoveCommandSender: (sender: MoveCommandSender) => void;
   setSpectatorPlayerLabels: (labels: string[] | null) => void;
   roll: (options?: RollCommandOptions) => void;
+  /** Ends a turn that has no legal move. Does nothing in any other situation. */
+  passTurn: () => void;
+  /** When false, whoever shows the match calls passTurn() once the player has seen why the turn is lost. */
+  autoPassNoMoveTurns: boolean;
+  setAutoPassNoMoveTurns: (enabled: boolean) => void;
   makeMove: (move: MoveAction) => void;
   reset: () => void;
 }
+
+const NO_MOVE_PASS_DELAY_MS = 1_000;
+let pendingPassTimer: ReturnType<typeof setTimeout> | null = null;
+
+const cancelPendingPass = () => {
+  if (pendingPassTimer) {
+    clearTimeout(pendingPassTimer);
+    pendingPassTimer = null;
+  }
+};
 
 const EMPTY_AUTHORITATIVE_ONLINE_STATE = {
   authoritativeServerTimeMs: null,
@@ -131,6 +146,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   matchId: null,
   matchToken: null,
   validMoves: [],
+  autoPassNoMoveTurns: true,
   matchPresences: [],
   ...EMPTY_AUTHORITATIVE_ONLINE_STATE,
   lastProgressionAward: null,
@@ -304,6 +320,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   },
 
   reset: () => {
+    cancelPendingPass();
     set({
       matchId: null,
       matchToken: null,
@@ -352,24 +369,41 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     const validMoves = getValidMoves(nextState, rollValue);
 
-    if (validMoves.length === 0) {
-      setTimeout(() => {
-        const skippedState: GameState = {
-          ...nextState,
-          currentTurn: nextState.currentTurn === 'light' ? 'dark' : 'light',
-          phase: 'rolling',
-          rollValue: null,
-          history: [...nextState.history, `${gameState.currentTurn} rolled ${rollValue} but had no moves.`],
-        };
+    set({ gameState: nextState, validMoves });
 
-        set({ gameState: skippedState, validMoves: [] });
-      }, 1000);
+    cancelPendingPass();
+    if (validMoves.length === 0 && get().autoPassNoMoveTurns) {
+      pendingPassTimer = setTimeout(() => {
+        pendingPassTimer = null;
+        // A new match replaces the state, so an old match can never pass its turn.
+        if (get().gameState === nextState) {
+          get().passTurn();
+        }
+      }, NO_MOVE_PASS_DELAY_MS);
+    }
+  },
 
-      set({ gameState: nextState, validMoves: [] });
+  setAutoPassNoMoveTurns: (enabled) => {
+    set({ autoPassNoMoveTurns: enabled });
+  },
+
+  passTurn: () => {
+    const { gameState, onlineMode, validMoves } = get();
+    if (onlineMode === 'nakama' || gameState.phase !== 'moving' || gameState.rollValue === null || validMoves.length > 0) {
       return;
     }
 
-    set({ gameState: nextState, validMoves });
+    cancelPendingPass();
+    set({
+      gameState: {
+        ...gameState,
+        currentTurn: gameState.currentTurn === 'light' ? 'dark' : 'light',
+        phase: 'rolling',
+        rollValue: null,
+        history: [...gameState.history, `${gameState.currentTurn} rolled ${gameState.rollValue} but had no moves.`],
+      },
+      validMoves: [],
+    });
   },
 
   makeMove: (move) => {

@@ -1,6 +1,7 @@
 import type { ViewportSize } from './matchViewport';
 
 const MOBILE_LAYOUT_BREAKPOINT = 760;
+const PHONE_LANDSCAPE_MAX_HEIGHT = 500;
 const TABLET_MIN_SHORT_SIDE = MOBILE_LAYOUT_BREAKPOINT;
 const TABLET_MAX_SHORT_SIDE = 1024;
 const TABLET_MAX_LONG_SIDE = 1366;
@@ -12,6 +13,8 @@ const MOBILE_WEB_BOARD_SIZE_SCALE = 1.22705 * 0.9;
 
 export interface MatchStageViewportMode {
   isMobileHandset: boolean;
+  /** A phone held sideways, or a window just as short: the board needs the full height. */
+  isPhoneLandscape: boolean;
   isTabletLandscape: boolean;
   isTabletPortrait: boolean;
   isTabletViewport: boolean;
@@ -170,17 +173,19 @@ export const resolveMatchStageViewportMode = ({
     longSide <= TABLET_MAX_LONG_SIDE;
   const isTabletPortrait = isTabletViewport && roundedHeight > roundedWidth;
   const isTabletLandscape = isTabletViewport && roundedWidth > roundedHeight;
-  const isMobileHandset = roundedWidth < MOBILE_LAYOUT_BREAKPOINT;
+  const isPhoneLandscape = roundedWidth > roundedHeight && roundedHeight < PHONE_LANDSCAPE_MAX_HEIGHT;
+  const isMobileHandset = roundedWidth < MOBILE_LAYOUT_BREAKPOINT && !isPhoneLandscape;
   const useMobileLayout = isMobileHandset || isTabletPortrait;
 
   return {
     isMobileHandset,
+    isPhoneLandscape,
     isTabletLandscape,
     isTabletPortrait,
     isTabletViewport,
     useMobileLayout,
     useMobileSideReserveRails: useMobileLayout,
-    useSideColumns: roundedWidth >= MOBILE_LAYOUT_BREAKPOINT && !isTabletPortrait,
+    useSideColumns: isPhoneLandscape || (roundedWidth >= MOBILE_LAYOUT_BREAKPOINT && !isTabletPortrait),
   };
 };
 

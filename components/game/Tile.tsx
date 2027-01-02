@@ -42,6 +42,9 @@ interface TileProps {
   isValidTarget?: boolean;
   isSelectedPiece?: boolean;
   isInteractive?: boolean;
+  /** One of several checkers that can use the roll. */
+  isMovable?: boolean;
+  accessibilityLabel?: string;
   onPress?: (row: number, col: number) => void;
   onHoverIn?: (row: number, col: number) => void;
   onHoverOut?: (row: number, col: number) => void;
@@ -83,6 +86,8 @@ const areTilePropsEqual = (prev: TileProps, next: TileProps): boolean =>
   prev.isValidTarget === next.isValidTarget &&
   prev.isSelectedPiece === next.isSelectedPiece &&
   prev.isInteractive === next.isInteractive &&
+  prev.isMovable === next.isMovable &&
+  prev.accessibilityLabel === next.accessibilityLabel &&
   prev.onPress === next.onPress &&
   prev.onHoverIn === next.onHoverIn &&
   prev.onHoverOut === next.onHoverOut &&
@@ -203,6 +208,8 @@ const TileComponent: React.FC<TileProps> = ({
   isValidTarget = false,
   isSelectedPiece = false,
   isInteractive = false,
+  isMovable = false,
+  accessibilityLabel,
   onPress,
   onHoverIn,
   onHoverOut,
@@ -357,6 +364,7 @@ const TileComponent: React.FC<TileProps> = ({
       : tileImageSources.normal;
   const baseBackground = defaultBaseBackground;
   const borderColor = defaultBorderColor;
+  const movableRingSize = Math.round((piecePixelSize ?? cellRenderedSize) * 0.9);
   const handlePress = useCallback(() => {
     onPress?.(row, col);
   }, [col, onPress, row]);
@@ -374,6 +382,9 @@ const TileComponent: React.FC<TileProps> = ({
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
       disabled={!isInteractive}
+      accessible
+      accessibilityRole={isInteractive ? 'button' : 'image'}
+      accessibilityLabel={accessibilityLabel}
       style={tileStyle}
     >
       {skin !== 'transparent' && (
@@ -451,6 +462,15 @@ const TileComponent: React.FC<TileProps> = ({
             },
           ]}
         >
+          {isMovable ? (
+            <View
+              testID="movable-checker-ring"
+              style={[
+                styles.movableRing,
+                { width: movableRingSize, height: movableRingSize, borderRadius: movableRingSize / 2 },
+              ]}
+            />
+          ) : null}
           <Piece
             color={piece.color}
             opacity={pieceOpacity}
@@ -494,6 +514,15 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     borderColor: 'transparent',
     borderWidth: 0,
+  },
+  // Cream on a dark edge: gold alone is only 2:1 against the orange squares.
+  movableRing: {
+    position: 'absolute',
+    alignSelf: 'center',
+    borderWidth: 3,
+    borderColor: '#FFF6DC',
+    backgroundColor: 'rgba(40, 20, 8, 0.55)',
+    ...boxShadow({ color: '#1E0F05', opacity: 0.95, blurRadius: 3, elevation: 3 }),
   },
   tilePressed: {
     opacity: 0.92,

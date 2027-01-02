@@ -410,7 +410,8 @@ describe('Board interactions', () => {
     act(() => {
       jest.advanceTimersByTime(180);
     });
-    expect(onMakeMove).not.toHaveBeenCalled();
+    // With one legal move, one tap is enough.
+    expect(onMakeMove).toHaveBeenCalledTimes(1);
 
     onMakeMove.mockClear();
 

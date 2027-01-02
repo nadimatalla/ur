@@ -13,6 +13,8 @@ export type MatchPreferences = {
   diceAnimationEnabled: boolean;
   diceAnimationSpeed: DiceAnimationSpeed;
   moveHintEnabled: boolean;
+  /** False until the player has chosen whether bot games use a turn timer. */
+  timerChoiceMade: boolean;
   timerDurationSeconds: TurnTimerSeconds;
   timerEnabled: boolean;
 };
@@ -27,6 +29,7 @@ export const DEFAULT_MATCH_PREFERENCES: MatchPreferences = {
   diceAnimationEnabled: true,
   diceAnimationSpeed: 0.5,
   moveHintEnabled: true,
+  timerChoiceMade: false,
   timerDurationSeconds: 20,
   timerEnabled: true,
 };
@@ -65,6 +68,7 @@ const normalizeMatchPreferences = (
   diceAnimationEnabled: preferences?.diceAnimationEnabled ?? DEFAULT_MATCH_PREFERENCES.diceAnimationEnabled,
   diceAnimationSpeed: normalizeDiceAnimationSpeed(preferences?.diceAnimationSpeed),
   moveHintEnabled: preferences?.moveHintEnabled ?? DEFAULT_MATCH_PREFERENCES.moveHintEnabled,
+  timerChoiceMade: preferences?.timerChoiceMade ?? false,
   timerDurationSeconds: normalizeTurnTimerSeconds(preferences?.timerDurationSeconds),
   timerEnabled: preferences?.timerEnabled ?? legacyTimerEnabled,
 });

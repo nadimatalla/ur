@@ -283,6 +283,8 @@ const mockStoreState = {
   gameState: baseGameState,
   initGame: mockInitGame,
   makeMove: mockMakeMove,
+  passTurn: jest.fn(),
+  setAutoPassNoMoveTurns: jest.fn(),
   matchId: 'local-1',
   matchPresences: [] as string[],
   matchToken: null as string | null,
@@ -442,6 +444,13 @@ jest.mock('@/components/game/PieceRail', () => {
 jest.mock('@/components/game/GameStageHUD', () => {
   return {
     GameStageHUD: (props: MockGameStageHUDProps) => mockGameStageHUD(props),
+  };
+});
+
+jest.mock('@/components/game/MatchMessageBar', () => {
+  const { Text } = require('react-native');
+  return {
+    MatchMessageBar: ({ text }: { text: string | null }) => <Text testID="mock-match-message-bar">{text}</Text>,
   };
 });
 
@@ -1282,6 +1291,36 @@ describe('GameRoom match dice stage', () => {
     expect(screen.queryByTestId('dice-roll-scene-host')).not.toBeNull();
   });
 
+  it('lets the bot move straight after its roll when dice animation is off', async () => {
+    mockGetMatchPreferences.mockResolvedValue({
+      announcementCuesEnabled: true,
+      autoRollEnabled: false,
+      bugAnimationEnabled: true,
+      diceAnimationEnabled: false,
+      diceAnimationSpeed: 1,
+      moveHintEnabled: true,
+      timerDurationSeconds: 20,
+      timerEnabled: true,
+    });
+    const view = render(<GameRoom />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    mockStoreState.gameState = { ...baseGameState, currentTurn: 'dark', phase: 'rolling', rollValue: null };
+    await act(async () => {
+      view.rerender(<GameRoom />);
+    });
+    mockStoreState.gameState = { ...baseGameState, currentTurn: 'dark', phase: 'moving', rollValue: 2 };
+    await act(async () => {
+      view.rerender(<GameRoom />);
+    });
+
+    const { useGameLoop } = jest.requireMock('@/hooks/useGameLoop');
+    expect(useGameLoop.mock.calls.at(-1)[0]).toMatchObject({ isRolling: false });
+  });
+
   it('auto-rolls after the configured delay when automatic rolling is enabled', async () => {
     jest.useFakeTimers();
 
@@ -1370,92 +1409,37 @@ describe('GameRoom match dice stage', () => {
     );
   });
 
-  it('keeps a zero roll visible for 1 second before clearing it', async () => {
-    const view = render(<GameRoom />);
-
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
+  it.each([
+    [0, 'Rolled 0. Turn passes.'],
+    [3, 'Rolled 3. No checker can move 3.'],
+  ])('says why a %i cannot be played, then passes the turn', async (rollValue, message) => {
+    mockStoreState.playerColor = 'light';
     mockStoreState.gameState = {
       ...baseGameState,
-      currentTurn: 'dark',
-      phase: 'rolling',
-      rollValue: null,
-      history: ['light rolled 0 but had no moves.'],
+      currentTurn: 'light',
+      phase: 'moving',
+      rollValue,
+      history: [],
     };
-    mockStoreState.serverRevision = 1;
+    mockStoreState.validMoves = [];
 
-    await act(async () => {
-      view.rerender(<GameRoom />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(mockMatchDiceRollStage.mock.calls.at(-1)?.[0]).toEqual(
-      expect.objectContaining({
-        rollValue: 0,
-      }),
-    );
-
-    await act(async () => {
-      jest.advanceTimersByTime(999);
-    });
-
-    expect(mockMatchDiceRollStage.mock.calls.at(-1)?.[0]).toEqual(
-      expect.objectContaining({
-        rollValue: 0,
-      }),
-    );
-
-    await act(async () => {
-      jest.advanceTimersByTime(1);
-    });
-
-    expect(mockMatchDiceRollStage.mock.calls.at(-1)?.[0]).toEqual(
-      expect.objectContaining({
-        rollValue: null,
-      }),
-    );
-  });
-
-  it('shows No Move in the roll display for blocked non-zero rolls', async () => {
-    const view = render(<GameRoom />);
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      jest.advanceTimersByTime(400);
-    });
+    render(<GameRoom />);
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    for (let step = 0; step < 20; step += 1) {
+      await act(async () => {
+        jest.advanceTimersByTime(100);
+        await Promise.resolve();
+      });
+    }
 
-    mockStoreState.gameState = {
-      ...baseGameState,
-      currentTurn: 'dark',
-      phase: 'rolling',
-      rollValue: null,
-      history: ['light rolled 3 but had no moves.'],
-    };
-    mockStoreState.serverRevision = 1;
-
+    expect(screen.getByTestId('mock-match-message-bar')).toHaveTextContent(message);
     await act(async () => {
-      view.rerender(<GameRoom />);
-      await Promise.resolve();
-      await Promise.resolve();
+      jest.advanceTimersByTime(6000);
     });
-
-    const latestCueProps = mockMatchMomentIndicator.mock.calls.at(-1)?.[0] as
-      | { cue?: { message?: string } | null }
-      | undefined;
-
-    expect(latestCueProps?.cue?.message).not.toBe('No Move');
-    expect(screen.getByTestId('mock-dice-result-label')).toBeTruthy();
-    expect(screen.getByText('No Move')).toBeTruthy();
+    expect(mockStoreState.passTurn).toHaveBeenCalled();
   });
 
   it('shows only settings in the in-game top menu', async () => {

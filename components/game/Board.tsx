@@ -1,6 +1,6 @@
 import { boxShadow } from '@/constants/styleEffects';
 import { urTheme } from '@/constants/urTheme';
-import { BOARD_COLS, BOARD_ROWS } from '@/logic/constants';
+import { BOARD_COLS, BOARD_ROWS, isRosette } from '@/logic/constants';
 import { getPathVariantDefinition } from '@/logic/pathVariants';
 import { Coordinates, GameState, MoveAction, PlayerColor } from '@/logic/types';
 import { DEFAULT_BOARD_IMAGE_SOURCE, getBoardImageSource } from '@/src/cosmetics/boardAssets';
@@ -31,7 +31,10 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { PIECE_ART_VISIBLE_COVERAGE, Piece } from './Piece';
+import { BoardPathGuide, type BoardPathGuideKind } from './BoardPathGuide';
 import { Tile } from './Tile';
+import { describeSquare } from './boardDescriptions';
+import { getMoveSlideDurationMs } from './moveTiming';
 
 // Cosmetic preview regression checklist:
 // - Default board PNG source remains assets/board/board_design.png.
@@ -63,6 +66,8 @@ interface BoardProps {
   onHighlightedPieceSettled?: (pieceId: string, color: PlayerColor) => void;
   onSelectedPieceChange?: (pieceId: string | null) => void;
   onAnimatedMoveStateChange?: (active: boolean) => void;
+  /** Draws the routes or marks special squares, for the tutorial. */
+  pathGuide?: BoardPathGuideKind | null;
 }
 
 interface Point {
@@ -171,10 +176,6 @@ const MIN_TILE_SHELL_PADDING = 2;
 const BOARD_PIECE_VISIBLE_TILE_COVERAGE = 0.75;
 const BOARD_PIECE_ART_SCALE = BOARD_PIECE_VISIBLE_TILE_COVERAGE / PIECE_ART_VISIBLE_COVERAGE;
 const BOARD_PIECE_ART_OFFSET_Y_RATIO = 0;
-const MOVE_SLIDE_MIN_DURATION_MS = 240;
-const MOVE_SLIDE_BASE_DURATION_MS = 150;
-const MOVE_SLIDE_STEP_DURATION_MS = 110;
-const MOVE_SLIDE_MAX_DURATION_MS = 640;
 const SHOW_BOARD_ALIGNMENT_DEBUG = false;
 const VERTICAL_BOARD_ART_SOURCE_HEIGHT = 1024;
 const VERTICAL_BOARD_ART_GRID_TOP_PX = 47;
@@ -441,6 +442,11 @@ const BOARD_ART_ALIGNMENT: BoardArtAlignmentConfig = {
   insets: VERTICAL_BOARD_ART_INSETS,
 };
 
+// A finger can't hover, so on a touch screen the first tap shows the route and the second one moves.
+const canHover = (): boolean =>
+  Platform.OS === 'web' &&
+  (typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(hover: hover)').matches);
+
 const areMovesEqual = (
   first: MoveAction | null | undefined,
   second: MoveAction | null | undefined,
@@ -456,6 +462,7 @@ export const Board: React.FC<BoardProps> = ({
   autoMoveHintEnabled = false,
   highlightMode = 'theatrical',
   boardScale = 1,
+  pathGuide = null,
   orientation = 'horizontal',
   gameStateOverride,
   validMovesOverride,
@@ -480,7 +487,6 @@ export const Board: React.FC<BoardProps> = ({
   const storeAuthoritativeHistoryCount = useGameStore((state) => state.authoritativeHistoryCount) ?? 0;
   const { board, boardImageSource } = useCosmeticTheme();
   const { width } = useWindowDimensions();
-  const isWebPlatform = Platform.OS === 'web';
   const [selectedMove, setSelectedMove] = useState<MoveAction | null>(null);
   const [hoveredMove, setHoveredMove] = useState<MoveAction | null>(null);
   const [blockedPreview, setBlockedPreview] = useState<PreviewState | null>(null);
@@ -804,13 +810,7 @@ export const Board: React.FC<BoardProps> = ({
         capturedPiece,
         color,
         cumulativeDistances,
-        durationMs: Math.min(
-          MOVE_SLIDE_MAX_DURATION_MS,
-          Math.max(
-            MOVE_SLIDE_MIN_DURATION_MS,
-            MOVE_SLIDE_BASE_DURATION_MS + (points.length - 1) * MOVE_SLIDE_STEP_DURATION_MS,
-          ),
-        ),
+        durationMs: getMoveSlideDurationMs(points.length - 1),
         isCaptureMove: capturedPiece !== null,
         isScoringMove: toIndex === pathLength,
         pieceId,
@@ -1436,6 +1436,10 @@ export const Board: React.FC<BoardProps> = ({
     clearInvalidPieceFeedback();
     setBlockedPreview(null);
     setHoveredMove(null);
+    if (validMoves.length > 1 && !canHover() && !areMovesEqual(selectedMove, spawnMove)) {
+      beginMoveSelection(spawnMove);
+      return;
+    }
     executeMove(spawnMove);
   };
 
@@ -1508,7 +1512,7 @@ export const Board: React.FC<BoardProps> = ({
     );
 
     if (moveFromTile) {
-      if (isWebPlatform) {
+      if (validMoves.length === 1 || canHover()) {
         clearInvalidPieceFeedback();
         setBlockedPreview(null);
         executeMove(moveFromTile);
@@ -1577,7 +1581,6 @@ export const Board: React.FC<BoardProps> = ({
     notifyInteraction,
     assignedPlayerColor,
     isInteractiveTurn,
-    isWebPlatform,
     gameState.phase,
     getPieceAt,
     mapAssignedIndexToCoord,
@@ -1741,6 +1744,31 @@ export const Board: React.FC<BoardProps> = ({
     };
   }, [animatedMove, boardPiecePixelSize, capturedPieceCrush]);
 
+  const pathGuideElement = React.useMemo(() => {
+    if (!pathGuide) return null;
+
+    const lightSquares = getPathForColor('light');
+    const darkSquares = getPathForColor('dark');
+    const shared = lightSquares.filter(({ row, col }) =>
+      darkSquares.some((square) => square.row === row && square.col === col),
+    );
+    const toPoints = (color: PlayerColor) =>
+      Array.from({ length: pathLength + 1 }, (_, index) => coordForPathIndex(color, index)).filter(
+        (point): point is Point => point !== null,
+      );
+
+    return (
+      <BoardPathGuide
+        kind={pathGuide}
+        lightPath={toPoints('light')}
+        darkPath={toPoints('dark')}
+        sharedSquares={shared.map(({ row, col }) => getCellCenter(row, col))}
+        safeRosettes={shared.filter(({ row, col }) => isRosette(row, col)).map(({ row, col }) => getCellCenter(row, col))}
+        squareSize={boardLayout.cellSize}
+      />
+    );
+  }, [boardLayout.cellSize, coordForPathIndex, getCellCenter, getPathForColor, pathGuide, pathLength]);
+
   const renderGrid = () => {
     const rows = [];
 
@@ -1795,6 +1823,7 @@ export const Board: React.FC<BoardProps> = ({
           highlightedPieceColor === piece?.color &&
           highlightedPieceId === piece?.id;
         const isFocusedPiece = isSelectedPiece || isHintedPiece;
+        const isMovable = isInteractiveTurn && validMoves.length > 1 && !selectedMove && !!moveFromTile;
         const isOwnTurnPiece = !!piece && piece.color === assignedPlayerColor;
         const pieceOpacity = fogOfWarEnabled && !!piece && assignedPlayerColor !== null && piece.color !== assignedPlayerColor
           ? 0.38
@@ -1844,6 +1873,15 @@ export const Board: React.FC<BoardProps> = ({
               isValidTarget={isValidTarget}
               isSelectedPiece={isFocusedPiece}
               isInteractive={isInteractable}
+              isMovable={isMovable}
+              accessibilityLabel={describeSquare({
+                gameState,
+                row: r,
+                col: c,
+                piece,
+                viewer: assignedPlayerColor,
+                moveFromHere: isInteractiveTurn ? moveFromTile : undefined,
+              })}
               highlightMode={highlightMode}
               skin="transparent"
               onPress={handleTilePress}
@@ -2004,6 +2042,8 @@ export const Board: React.FC<BoardProps> = ({
       {!freezeMotion && previewDestinationPoint && validPreview && isMoveValid(validPreview) ? (
         <Pressable
           onPress={handlePreviewDestinationPress}
+          accessibilityRole="button"
+          accessibilityLabel="Confirm this move"
           testID="board-preview-destination"
           style={[
             styles.previewDestinationTouchable,
@@ -2053,6 +2093,8 @@ export const Board: React.FC<BoardProps> = ({
       {isInteractiveTurn && hasScoringMove && scoreCueAnchor && (
         <Pressable
           onPress={handleScoreCuePress}
+          accessibilityRole="button"
+          accessibilityLabel="Bring a checker home"
           style={[
             styles.scoreCueTouchable,
             {
@@ -2094,6 +2136,9 @@ export const Board: React.FC<BoardProps> = ({
           onHoverIn={handleSpawnCueHoverIn}
           onHoverOut={handleSpawnCueHoverOut}
           disabled={!isInteractiveTurn}
+          accessibilityRole="button"
+          accessibilityLabel={`Checker in the tray, can move to square ${(spawnMove?.toIndex ?? 0) + 1}`}
+          testID="board-spawn-cue"
           style={[
             styles.spawnCueTouchable,
             {
@@ -2108,6 +2153,7 @@ export const Board: React.FC<BoardProps> = ({
           <Animated.View
             style={[
               styles.spawnCue,
+              isInteractiveTurn && validMoves.length > 1 && !selectedMove && styles.spawnCueMovable,
               spawnCueActive && styles.spawnCueSelected,
               !isInteractiveTurn && styles.spawnCueReadonly,
               { borderRadius: spawnCueSize / 2 },
@@ -2128,6 +2174,7 @@ export const Board: React.FC<BoardProps> = ({
         </Pressable>
       )}
 
+      {pathGuideElement}
     </View>
   );
 };
@@ -2362,8 +2409,8 @@ const styles = StyleSheet.create({
   },
   scoreCueText: {
     color: 'rgba(236, 255, 240, 0.96)',
-    fontSize: 10,
-    letterSpacing: 0.7,
+    fontSize: 12,
+    letterSpacing: 0,
     fontWeight: '800',
   },
   spawnCue: {
@@ -2379,6 +2426,10 @@ const styles = StyleSheet.create({
   },
   spawnCueReadonly: {
     opacity: 0.8,
+  },
+  spawnCueMovable: {
+    borderColor: '#FFF6DC',
+    borderWidth: 2,
   },
   spawnCueSelected: {
     ...boxShadow({
