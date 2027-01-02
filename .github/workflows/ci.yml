@@ -77,6 +77,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ur-internals/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            ur-internals/package-lock.json
+      # It shares code with the app, whose TypeScript settings come from the app's own libraries.
+      - run: npm ci
+        working-directory: .
       - run: npm ci
       - run: npm run build
