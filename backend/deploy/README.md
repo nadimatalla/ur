@@ -34,11 +34,49 @@ Set real values in `backend/deploy/env.production`:
 - `POSTGRES_PASSWORD`
 - `NAKAMA_SOCKET_SERVER_KEY`
 - `NAKAMA_HTTP_KEY`
+- `NAKAMA_SESSION_ENCRYPTION_KEY`
+- `NAKAMA_SESSION_REFRESH_ENCRYPTION_KEY`
+- `NAKAMA_CONSOLE_USERNAME`
+- `NAKAMA_CONSOLE_PASSWORD`
+- `NAKAMA_CONSOLE_SIGNING_KEY`
+
+The stack won't start until every value is set. Keep `env.production` off GitHub.
+
+### Opening the console
+
+The console has no public address. Open a tunnel, then visit http://localhost:7351:
+
+```bash
+ssh -L 7351:127.0.0.1:7351 <user>@<droplet>
+```
+
+### Giving someone access to the internals site
+
+In the console, open Storage and create an object with collection `admins`, key `role`, the person's
+user ID, value `{"role":"admin"}` (or `operator` or `viewer`), and read and write permission 0.
 
 ## 4) Run production stack
 
 ```bash
 docker compose --env-file env.production -f docker-compose.prod.yml up -d
+```
+
+## 4b) Redeploy runtime changes
+
+When only the Nakama runtime module changes, rebuild the bundle and recreate just the `nakama` service:
+
+From repo root:
+
+```bash
+npm run backend:prod:redeploy
+```
+
+Useful verification commands:
+
+```bash
+npm run backend:prod:ps
+npm run backend:prod:health
+npm run backend:prod:logs
 ```
 
 ## 5) Firewall guidance

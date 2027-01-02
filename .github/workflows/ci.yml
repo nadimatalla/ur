@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EXPO_NO_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build the web app
+        run: npx expo export --platform web
+      - name: Server module matches its source
+        run: |
+          npm run build:backend
+          npm run build:perfect
+          git diff --exit-code -- backend/modules/build backend/perfect/build
+
+  two-player:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPO_NO_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Make throwaway server settings
+        run: |
+          sed -E 's/^(NAKAMA_SOCKET_SERVER_KEY)=.*/\1=defaultkey/' backend/.env.example > backend/.env
+      - name: Start the game server
+        run: docker compose --env-file backend/.env -f backend/docker-compose.yml up -d --wait --wait-timeout 180
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e:build
+      - run: npm run e2e
+      - name: Server log
+        if: failure()
+        run: docker compose --env-file backend/.env -f backend/docker-compose.yml logs --tail 200 nakama
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report
+
+  admin-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ur-internals
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ur-internals/package-lock.json
+      # It shares code with the app, whose TypeScript settings come from the app's own libraries.
+      - run: npm ci
+        working-directory: .
+      - run: npm ci
+      - run: npm run build

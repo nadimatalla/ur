@@ -1,28 +1,43 @@
+import { boxShadow } from '@/constants/styleEffects';
 import { urTheme } from '@/constants/urTheme';
-import { BOARD_COLS, BOARD_ROWS, PATH_DARK, PATH_LENGTH, PATH_LIGHT } from '@/logic/constants';
-import { GameState, MoveAction, PlayerColor } from '@/logic/types';
+import { BOARD_COLS, BOARD_ROWS } from '@/logic/constants';
+import { getPathVariantDefinition } from '@/logic/pathVariants';
+import { Coordinates, GameState, MoveAction, PlayerColor } from '@/logic/types';
+import { DEFAULT_BOARD_IMAGE_SOURCE, getBoardImageSource } from '@/src/cosmetics/boardAssets';
+import { useCosmeticTheme } from '@/src/store/CosmeticThemeContext';
+import { getAppendedHistoryEntries } from '@/shared/historyWindow';
 import { useGameStore } from '@/store/useGameStore';
 import React, { useEffect, useMemo, useState } from 'react';
-import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, UIManager, useWindowDimensions, View } from 'react-native';
+import {
+  Image,
+  LayoutAnimation,
+  LayoutChangeEvent,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  UIManager,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import Animated, {
   Easing,
   cancelAnimation,
+  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, {
-  Circle as SvgCircle,
-  Defs,
-  Line as SvgLine,
-  LinearGradient,
-  Rect as SvgRect,
-  Stop,
-} from 'react-native-svg';
-import { Piece } from './Piece';
+import { PIECE_ART_VISIBLE_COVERAGE, Piece } from './Piece';
 import { Tile } from './Tile';
+
+// Cosmetic preview regression checklist:
+// - Default board PNG source remains assets/board/board_design.png.
+// - Default frame background stays transparent with no border.
+// - If no cosmetic provider is present, useCosmeticTheme() falls back to the same PNG.
+export const BOARD_IMAGE_SOURCE = DEFAULT_BOARD_IMAGE_SOURCE;
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -30,14 +45,24 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 
 interface BoardProps {
   showRailHints?: boolean;
+  autoMoveHintEnabled?: boolean;
   highlightMode?: 'subtle' | 'theatrical';
   boardScale?: number;
-  orientation?: 'horizontal' | 'vertical';
+  orientation?: BoardOrientation;
   gameStateOverride?: GameState;
   validMovesOverride?: MoveAction[];
   onMakeMoveOverride?: (move: MoveAction) => void;
   playerColorOverride?: PlayerColor | null;
+  cosmeticPlayerColor?: PlayerColor | null;
   allowInteraction?: boolean;
+  freezeMotion?: boolean;
+  onInteraction?: () => void;
+  onBoardImageLayout?: (layout: BoardImageLayoutFrame) => void;
+  highlightedPieceId?: string | null;
+  highlightedPieceColor?: PlayerColor | null;
+  onHighlightedPieceSettled?: (pieceId: string, color: PlayerColor) => void;
+  onSelectedPieceChange?: (pieceId: string | null) => void;
+  onAnimatedMoveStateChange?: (active: boolean) => void;
 }
 
 interface Point {
@@ -45,466 +70,390 @@ interface Point {
   y: number;
 }
 
-const FRAME_PADDING = urTheme.spacing.sm;
-const INNER_PADDING = urTheme.spacing.xs;
-const GRID_GAP = 0;
-const CUE_SIZE = 48;
-const SCORE_CUE_MIN_SIZE = 44;
-const SCORE_CUE_MAX_SIZE = 58;
-const MIN_TILE_SHELL_PADDING = 2;
+type PreviewTone = 'valid' | 'blocked';
 
-interface BoardSkinCell {
-  key: string;
-  displayRow: number;
-  displayCol: number;
+interface PreviewState {
+  color: 'light' | 'dark';
+  fromIndex: number;
+  pieceId: string;
+  toIndex: number;
+  tone: PreviewTone;
+}
+
+interface BoardOccupant {
+  color: 'light' | 'dark';
+  id: string;
+  position: number;
+}
+
+interface AnimatedBoardMove {
+  capturedPiece: {
+    color: 'light' | 'dark';
+    id: string;
+  } | null;
+  color: 'light' | 'dark';
+  cumulativeDistances: number[];
+  durationMs: number;
+  isCaptureMove: boolean;
+  isScoringMove: boolean;
+  pieceId: string;
+  points: Point[];
+  totalDistance: number;
+}
+
+interface BoardTileLandingOffsetOptions {
+  cellSize: number;
+  cellHeight?: number;
+  col: number;
+  orientation?: BoardOrientation;
+  row: number;
+}
+
+export interface BoardTileFocusFrame {
+  centerX: number;
+  centerY: number;
+  height: number;
+  left: number;
+  top: number;
+  width: number;
+}
+
+interface BoardRenderLayout {
+  cellSize: number;
+  gridWidth: number;
+  gridHeight: number;
+  frameWidth: number;
+  frameHeight: number;
+  innerGridLeft: number;
+  innerGridTop: number;
+  rowHeights: readonly number[];
+  rowTops: readonly number[];
+}
+
+interface BoardArtImageLayout {
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+  rotate?: '-90deg';
+}
+
+export interface BoardImageLayoutFrame {
   x: number;
   y: number;
   width: number;
   height: number;
-  neighbors: {
-    top: boolean;
-    right: boolean;
-    bottom: boolean;
-    left: boolean;
-  };
 }
 
-type BoardSkinLayerMode = 'frame' | 'stone' | 'grid';
+export interface BoardArtInsetConfig {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
 
-const seededUnit = (seed: number) => {
-  const raw = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-  return raw - Math.floor(raw);
+interface BoardArtAlignmentConfig {
+  offsetX: number;
+  offsetY: number;
+  scale: number;
+  insets: BoardArtInsetConfig;
+}
+
+export type BoardOrientation = 'horizontal' | 'vertical';
+
+const FRAME_PADDING = urTheme.spacing.sm;
+const INNER_PADDING = urTheme.spacing.xs;
+const GRID_GAP = 0;
+const SPAWN_CUE_MIN_SIZE = 48;
+const SCORE_CUE_MIN_SIZE = 44;
+const SCORE_CUE_MAX_SIZE = 58;
+const MIN_TILE_SHELL_PADDING = 2;
+const BOARD_PIECE_VISIBLE_TILE_COVERAGE = 0.75;
+const BOARD_PIECE_ART_SCALE = BOARD_PIECE_VISIBLE_TILE_COVERAGE / PIECE_ART_VISIBLE_COVERAGE;
+const BOARD_PIECE_ART_OFFSET_Y_RATIO = 0;
+const MOVE_SLIDE_MIN_DURATION_MS = 240;
+const MOVE_SLIDE_BASE_DURATION_MS = 150;
+const MOVE_SLIDE_STEP_DURATION_MS = 110;
+const MOVE_SLIDE_MAX_DURATION_MS = 640;
+const SHOW_BOARD_ALIGNMENT_DEBUG = false;
+const VERTICAL_BOARD_ART_SOURCE_HEIGHT = 1024;
+const VERTICAL_BOARD_ART_GRID_TOP_PX = 47;
+const VERTICAL_BOARD_ART_GRID_BOTTOM_PX = 996;
+export const VERTICAL_BOARD_ART_INSETS: BoardArtInsetConfig = {
+  top: VERTICAL_BOARD_ART_GRID_TOP_PX / VERTICAL_BOARD_ART_SOURCE_HEIGHT,
+  right: 0.385,
+  bottom: (VERTICAL_BOARD_ART_SOURCE_HEIGHT - VERTICAL_BOARD_ART_GRID_BOTTOM_PX) / VERTICAL_BOARD_ART_SOURCE_HEIGHT,
+  left: 0.36,
 };
-
-interface BoardSkinLayerProps {
-  mode: BoardSkinLayerMode;
-  width: number;
+interface BoardTileFocusFrameRatio {
+  centerX: number;
+  centerY: number;
   height: number;
-  cells: BoardSkinCell[];
-  cellSize: number;
-  tileShellPadding: number;
-  frameBand: number;
+  width: number;
 }
 
-const BoardSkinLayer: React.FC<BoardSkinLayerProps> = ({
-  mode,
-  width,
-  height,
-  cells,
-  cellSize,
-  tileShellPadding,
-  frameBand,
-}) => {
-  const stoneInset = Math.max(1, Math.min(tileShellPadding - 1, Math.round(cellSize * 0.04) + 1));
-  const panelRadius = Math.max(2, Math.round(cellSize * 0.045));
-  const frameRadius = Math.max(2, Math.round(cellSize * 0.05));
-  const gradientPrefix = useMemo(
-    () => `${mode}-${Math.round(width)}-${Math.round(height)}-${Math.round(cellSize)}-${cells.length}`,
-    [cellSize, cells.length, height, mode, width],
-  );
-
-  const panelRects = useMemo(
-    () =>
-      cells.map((cell) => ({
-        x: cell.x + stoneInset,
-        y: cell.y + stoneInset,
-        width: Math.max(2, cell.width - stoneInset * 2),
-        height: Math.max(2, cell.height - stoneInset * 2),
-      })),
-    [cells, stoneInset],
-  );
-
-  const frameEdgeRects = useMemo(() => {
-    const rects: { x: number; y: number; width: number; height: number; key: string }[] = [];
-
-    for (const cell of cells) {
-      if (!cell.neighbors.top) {
-        rects.push({
-          key: `${cell.key}-edge-top`,
-          x: cell.x,
-          y: cell.y - frameBand,
-          width: cell.width,
-          height: frameBand,
-        });
-      }
-      if (!cell.neighbors.right) {
-        rects.push({
-          key: `${cell.key}-edge-right`,
-          x: cell.x + cell.width,
-          y: cell.y,
-          width: frameBand,
-          height: cell.height,
-        });
-      }
-      if (!cell.neighbors.bottom) {
-        rects.push({
-          key: `${cell.key}-edge-bottom`,
-          x: cell.x,
-          y: cell.y + cell.height,
-          width: cell.width,
-          height: frameBand,
-        });
-      }
-      if (!cell.neighbors.left) {
-        rects.push({
-          key: `${cell.key}-edge-left`,
-          x: cell.x - frameBand,
-          y: cell.y,
-          width: frameBand,
-          height: cell.height,
-        });
-      }
-
-      if (!cell.neighbors.top && !cell.neighbors.left) {
-        rects.push({
-          key: `${cell.key}-corner-tl`,
-          x: cell.x - frameBand,
-          y: cell.y - frameBand,
-          width: frameBand,
-          height: frameBand,
-        });
-      }
-      if (!cell.neighbors.top && !cell.neighbors.right) {
-        rects.push({
-          key: `${cell.key}-corner-tr`,
-          x: cell.x + cell.width,
-          y: cell.y - frameBand,
-          width: frameBand,
-          height: frameBand,
-        });
-      }
-      if (!cell.neighbors.bottom && !cell.neighbors.right) {
-        rects.push({
-          key: `${cell.key}-corner-br`,
-          x: cell.x + cell.width,
-          y: cell.y + cell.height,
-          width: frameBand,
-          height: frameBand,
-        });
-      }
-      if (!cell.neighbors.bottom && !cell.neighbors.left) {
-        rects.push({
-          key: `${cell.key}-corner-bl`,
-          x: cell.x - frameBand,
-          y: cell.y + cell.height,
-          width: frameBand,
-          height: frameBand,
-        });
-      }
-    }
-
-    return rects;
-  }, [cells, frameBand]);
-
-  const woodScratches = useMemo(() => {
-    if (mode !== 'frame') return [];
-
-    const lines: { key: string; x1: number; y1: number; x2: number; y2: number; opacity: number; width: number }[] =
-      [];
-
-    cells.forEach((cell, cellIndex) => {
-      const lineCount = 4;
-      for (let i = 0; i < lineCount; i += 1) {
-        const seed = cellIndex * 17 + i * 13 + 5;
-        const startX = cell.x + seededUnit(seed) * cell.width;
-        const startY = cell.y + seededUnit(seed + 1) * cell.height;
-        const len = cell.width * (0.18 + seededUnit(seed + 2) * 0.42);
-        const angle = (seededUnit(seed + 3) - 0.5) * 0.8;
-        const x2 = startX + Math.cos(angle) * len;
-        const y2 = startY + Math.sin(angle) * len;
-        lines.push({
-          key: `${cell.key}-scratch-${i}`,
-          x1: startX,
-          y1: startY,
-          x2,
-          y2,
-          opacity: 0.08 + seededUnit(seed + 4) * 0.12,
-          width: 0.8 + seededUnit(seed + 5) * 1.1,
-        });
-      }
-    });
-
-    return lines;
-  }, [cells, mode]);
-
-  const stoneSpeckles = useMemo(() => {
-    if (mode !== 'stone') return [];
-
-    const dots: { key: string; cx: number; cy: number; r: number; opacity: number; dark: boolean }[] = [];
-    panelRects.forEach((panel, panelIndex) => {
-      const count = 14;
-      for (let i = 0; i < count; i += 1) {
-        const seed = panelIndex * 31 + i * 7 + 3;
-        dots.push({
-          key: `speck-${panelIndex}-${i}`,
-          cx: panel.x + seededUnit(seed) * panel.width,
-          cy: panel.y + seededUnit(seed + 1) * panel.height,
-          r: 0.45 + seededUnit(seed + 2) * 1.4,
-          opacity: 0.04 + seededUnit(seed + 3) * 0.09,
-          dark: seededUnit(seed + 4) > 0.52,
-        });
-      }
-    });
-    return dots;
-  }, [mode, panelRects]);
-
-  const stoneVeins = useMemo(() => {
-    if (mode !== 'stone') return [];
-
-    const veins: { key: string; x1: number; y1: number; x2: number; y2: number; opacity: number }[] = [];
-    panelRects.forEach((panel, panelIndex) => {
-      for (let i = 0; i < 2; i += 1) {
-        const seed = panelIndex * 23 + i * 19 + 11;
-        const x1 = panel.x + seededUnit(seed) * panel.width;
-        const y1 = panel.y + seededUnit(seed + 1) * panel.height;
-        const x2 = x1 + (seededUnit(seed + 2) - 0.5) * panel.width * 0.55;
-        const y2 = y1 + (seededUnit(seed + 3) - 0.5) * panel.height * 0.35;
-        veins.push({
-          key: `vein-${panelIndex}-${i}`,
-          x1,
-          y1,
-          x2,
-          y2,
-          opacity: 0.06 + seededUnit(seed + 4) * 0.07,
-        });
-      }
-    });
-
-    return veins;
-  }, [mode, panelRects]);
-
-  const pegPoints = useMemo(() => {
-    if (mode !== 'grid') return [];
-
-    const pointMap = new Map<string, { x: number; y: number; count: number }>();
-
-    const addPoint = (x: number, y: number) => {
-      const px = Math.round(x * 2) / 2;
-      const py = Math.round(y * 2) / 2;
-      const key = `${px}:${py}`;
-      const existing = pointMap.get(key);
-      if (existing) {
-        existing.count += 1;
-        return;
-      }
-      pointMap.set(key, { x: px, y: py, count: 1 });
-    };
-
-    cells.forEach((cell) => {
-      addPoint(cell.x, cell.y);
-      addPoint(cell.x + cell.width, cell.y);
-      addPoint(cell.x + cell.width, cell.y + cell.height);
-      addPoint(cell.x, cell.y + cell.height);
-    });
-
-    return [...pointMap.values()].filter((point) => point.count >= 2 || seededUnit(point.x + point.y) > 0.7);
-  }, [cells, mode]);
-
-  const renderWoodRects = () => (
-    <>
-      {cells.map((cell) => (
-        <SvgRect
-          key={`${cell.key}-core`}
-          x={cell.x}
-          y={cell.y}
-          width={cell.width}
-          height={cell.height}
-          fill={`url(#${gradientPrefix}-wood)`}
-        />
-      ))}
-      {frameEdgeRects.map((rect) => (
-        <SvgRect
-          key={rect.key}
-          x={rect.x}
-          y={rect.y}
-          width={rect.width}
-          height={rect.height}
-          fill={`url(#${gradientPrefix}-wood)`}
-          rx={frameRadius}
-          ry={frameRadius}
-        />
-      ))}
-      {cells.map((cell) => (
-        <SvgRect
-          key={`${cell.key}-rim-stroke`}
-          x={cell.x + 0.5}
-          y={cell.y + 0.5}
-          width={Math.max(1, cell.width - 1)}
-          height={Math.max(1, cell.height - 1)}
-          fill="none"
-          stroke="rgba(26, 14, 8, 0.36)"
-          strokeWidth={1}
-        />
-      ))}
-      {woodScratches.map((line) => (
-        <SvgLine
-          key={line.key}
-          x1={line.x1}
-          y1={line.y1}
-          x2={line.x2}
-          y2={line.y2}
-          stroke={`rgba(23, 12, 6, ${line.opacity})`}
-          strokeWidth={line.width}
-          strokeLinecap="round"
-        />
-      ))}
-      {woodScratches.map((line) => (
-        <SvgLine
-          key={`${line.key}-hi`}
-          x1={line.x1}
-          y1={line.y1 - 0.35}
-          x2={line.x2}
-          y2={line.y2 - 0.35}
-          stroke={`rgba(255, 228, 180, ${line.opacity * 0.32})`}
-          strokeWidth={Math.max(0.5, line.width * 0.35)}
-          strokeLinecap="round"
-        />
-      ))}
-    </>
-  );
-
-  const renderStonePanels = () => (
-    <>
-      {panelRects.map((panel, index) => (
-        <SvgRect
-          key={`panel-${index}`}
-          x={panel.x}
-          y={panel.y}
-          width={panel.width}
-          height={panel.height}
-          rx={panelRadius}
-          ry={panelRadius}
-          fill={`url(#${gradientPrefix}-stone)`}
-        />
-      ))}
-      {stoneSpeckles.map((dot) => (
-        <SvgCircle
-          key={dot.key}
-          cx={dot.cx}
-          cy={dot.cy}
-          r={dot.r}
-          fill={dot.dark ? 'rgba(48, 38, 26, 0.55)' : 'rgba(240, 225, 191, 0.6)'}
-          opacity={dot.opacity}
-        />
-      ))}
-      {stoneVeins.map((vein) => (
-        <SvgLine
-          key={vein.key}
-          x1={vein.x1}
-          y1={vein.y1}
-          x2={vein.x2}
-          y2={vein.y2}
-          stroke={`rgba(74, 57, 39, ${vein.opacity})`}
-          strokeWidth={1}
-          strokeLinecap="round"
-        />
-      ))}
-    </>
-  );
-
-  const renderGridDetail = () => (
-    <>
-      {panelRects.map((panel, index) => (
-        <React.Fragment key={`panel-detail-${index}`}>
-          <SvgRect
-            x={panel.x}
-            y={panel.y}
-            width={panel.width}
-            height={panel.height}
-            rx={panelRadius}
-            ry={panelRadius}
-            fill="none"
-            stroke="rgba(24, 14, 9, 0.28)"
-            strokeWidth={1}
-          />
-          <SvgLine
-            x1={panel.x + 1}
-            y1={panel.y + 1}
-            x2={panel.x + panel.width - 1}
-            y2={panel.y + 1}
-            stroke="rgba(255, 237, 205, 0.13)"
-            strokeWidth={1}
-            strokeLinecap="round"
-          />
-          <SvgLine
-            x1={panel.x + 1}
-            y1={panel.y + 1}
-            x2={panel.x + 1}
-            y2={panel.y + panel.height - 1}
-            stroke="rgba(255, 237, 205, 0.09)"
-            strokeWidth={1}
-            strokeLinecap="round"
-          />
-          <SvgLine
-            x1={panel.x + 1}
-            y1={panel.y + panel.height - 1}
-            x2={panel.x + panel.width - 1}
-            y2={panel.y + panel.height - 1}
-            stroke="rgba(26, 14, 8, 0.18)"
-            strokeWidth={1}
-            strokeLinecap="round"
-          />
-          <SvgLine
-            x1={panel.x + panel.width - 1}
-            y1={panel.y + 1}
-            x2={panel.x + panel.width - 1}
-            y2={panel.y + panel.height - 1}
-            stroke="rgba(26, 14, 8, 0.14)"
-            strokeWidth={1}
-            strokeLinecap="round"
-          />
-        </React.Fragment>
-      ))}
-
-      {pegPoints.map((point, index) => (
-        <React.Fragment key={`peg-${index}`}>
-          <SvgCircle cx={point.x} cy={point.y} r={Math.max(1.8, cellSize * 0.032)} fill="rgba(36, 20, 12, 0.72)" />
-          <SvgCircle cx={point.x - 0.45} cy={point.y - 0.45} r={Math.max(0.7, cellSize * 0.012)} fill="rgba(252, 230, 186, 0.34)" />
-        </React.Fragment>
-      ))}
-    </>
-  );
-
-  return (
-    <Svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      style={StyleSheet.absoluteFillObject}
-      pointerEvents="none"
-    >
-      <Defs>
-        <LinearGradient id={`${gradientPrefix}-wood`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <Stop offset="0%" stopColor="#8A5A35" stopOpacity={0.97} />
-          <Stop offset="32%" stopColor="#6E452A" stopOpacity={1} />
-          <Stop offset="72%" stopColor="#4D301F" stopOpacity={1} />
-          <Stop offset="100%" stopColor="#332015" stopOpacity={0.98} />
-        </LinearGradient>
-        <LinearGradient id={`${gradientPrefix}-stone`} x1="0%" y1="0%" x2="0%" y2="100%">
-          <Stop offset="0%" stopColor="#D8C39A" stopOpacity={0.95} />
-          <Stop offset="38%" stopColor="#C7AE82" stopOpacity={0.98} />
-          <Stop offset="72%" stopColor="#B99C71" stopOpacity={0.99} />
-          <Stop offset="100%" stopColor="#A88C62" stopOpacity={1} />
-        </LinearGradient>
-      </Defs>
-
-      {mode === 'frame' && renderWoodRects()}
-      {mode === 'stone' && renderStonePanels()}
-      {mode === 'grid' && renderGridDetail()}
-
-      {mode === 'frame' && (
-        <>
-          <SvgRect x={0} y={0} width={width} height={height} fill="rgba(0,0,0,0)" />
-          <SvgRect x={0} y={0} width={width} height={height * 0.22} fill="rgba(255, 227, 173, 0.05)" />
-          <SvgRect x={0} y={height * 0.72} width={width} height={height * 0.28} fill="rgba(13, 7, 3, 0.08)" />
-        </>
-      )}
-    </Svg>
-  );
+// Display-row/display-column focus frames for the current vertical board art.
+// These are tuned to the visible wood tile faces in the PNG, excluding the
+// thick dividers/rivets so pieces land on the point that reads as centered.
+// Anchors stay lane-aligned from the right column baseline.
+const VERTICAL_BOARD_TILE_FOCUS_FRAME_RATIOS: readonly (readonly BoardTileFocusFrameRatio[])[] = [
+  [
+    { centerX: 0.47, centerY: 0.48, width: 0.86, height: 0.78 },
+    { centerX: 0.5, centerY: 0.48, width: 0.84, height: 0.78 },
+    { centerX: 0.55, centerY: 0.48, width: 0.86, height: 0.78 },
+  ],
+  [
+    { centerX: 0.48, centerY: 0.48, width: 0.86, height: 0.82 },
+    { centerX: 0.51, centerY: 0.48, width: 0.84, height: 0.82 },
+    { centerX: 0.56, centerY: 0.48, width: 0.86, height: 0.82 },
+  ],
+  [
+    { centerX: 0.48, centerY: 0.49, width: 0.86, height: 0.84 },
+    { centerX: 0.51, centerY: 0.49, width: 0.84, height: 0.84 },
+    { centerX: 0.56, centerY: 0.49, width: 0.86, height: 0.84 },
+  ],
+  [
+    { centerX: 0.48, centerY: 0.49, width: 0.86, height: 0.84 },
+    { centerX: 0.51, centerY: 0.49, width: 0.84, height: 0.84 },
+    { centerX: 0.56, centerY: 0.49, width: 0.86, height: 0.84 },
+  ],
+  [
+    { centerX: 0.47, centerY: 0.5, width: 0.86, height: 0.84 },
+    { centerX: 0.5, centerY: 0.5, width: 0.84, height: 0.84 },
+    { centerX: 0.55, centerY: 0.5, width: 0.86, height: 0.84 },
+  ],
+  [
+    { centerX: 0.47, centerY: 0.5, width: 0.86, height: 0.84 },
+    { centerX: 0.5, centerY: 0.5, width: 0.84, height: 0.84 },
+    { centerX: 0.55, centerY: 0.5, width: 0.86, height: 0.84 },
+  ],
+  [
+    { centerX: 0.47, centerY: 0.5, width: 0.86, height: 0.84 },
+    { centerX: 0.5, centerY: 0.5, width: 0.84, height: 0.84 },
+    { centerX: 0.55, centerY: 0.5, width: 0.86, height: 0.84 },
+  ],
+  [
+    { centerX: 0.48, centerY: 0.42, width: 0.86, height: 0.82 },
+    { centerX: 0.51, centerY: 0.42, width: 0.84, height: 0.82 },
+    { centerX: 0.56, centerY: 0.42, width: 0.86, height: 0.82 },
+  ],
+] as const;
+const DEFAULT_VERTICAL_BOARD_TILE_FOCUS_FRAME_RATIO: BoardTileFocusFrameRatio = {
+  centerX: 0.5,
+  centerY: 0.5,
+  height: 0.84,
+  width: 0.84,
 };
+const VERTICAL_BOARD_ART_ROW_BOUNDARIES_PX = [
+  47,
+  170,
+  294,
+  413,
+  533,
+  644,
+  759,
+  862,
+  996,
+] as const;
+const VERTICAL_BOARD_ART_GRID_HEIGHT_PX =
+  VERTICAL_BOARD_ART_ROW_BOUNDARIES_PX[VERTICAL_BOARD_ART_ROW_BOUNDARIES_PX.length - 1] -
+  VERTICAL_BOARD_ART_ROW_BOUNDARIES_PX[0];
+// The vertical PNG has slightly non-uniform row bands. These ratios sum to
+// BOARD_COLS, so the board keeps the same total height while hitboxes follow
+// the visual row centers in the art.
+export const VERTICAL_BOARD_DISPLAY_ROW_HEIGHT_RATIOS: readonly number[] =
+  VERTICAL_BOARD_ART_ROW_BOUNDARIES_PX.slice(0, -1).map((rowTop, index) => {
+    const rowBottom = VERTICAL_BOARD_ART_ROW_BOUNDARIES_PX[index + 1];
+
+    return ((rowBottom - rowTop) / VERTICAL_BOARD_ART_GRID_HEIGHT_PX) * BOARD_COLS;
+  });
+
+const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
+const sum = (values: readonly number[]): number => values.reduce((total, value) => total + value, 0);
+
+export const getVerticalBoardDisplayRowTopRatio = (displayRow: number): number => {
+  if (displayRow <= 0) {
+    return 0;
+  }
+
+  return sum(VERTICAL_BOARD_DISPLAY_ROW_HEIGHT_RATIOS.slice(0, displayRow));
+};
+
+export const getVerticalBoardDisplayRowCenterRatio = (displayRow: number): number => {
+  const rowHeightRatio = VERTICAL_BOARD_DISPLAY_ROW_HEIGHT_RATIOS[displayRow] ?? 1;
+
+  return getVerticalBoardDisplayRowTopRatio(displayRow) + rowHeightRatio / 2;
+};
+
+const buildRowMetrics = (
+  displayRows: number,
+  cellSize: number,
+  orientation: BoardOrientation,
+): { rowHeights: readonly number[]; rowTops: readonly number[]; gridHeight: number } => {
+  const rowHeightRatios =
+    orientation === 'vertical'
+      ? VERTICAL_BOARD_DISPLAY_ROW_HEIGHT_RATIOS
+      : Array.from({ length: displayRows }, () => 1);
+  const rowHeights = Array.from({ length: displayRows }, (_, rowIndex) => {
+    const ratio = rowHeightRatios[rowIndex] ?? 1;
+
+    return cellSize * ratio;
+  });
+  const rowTops: number[] = [];
+  let nextTop = 0;
+
+  rowHeights.forEach((rowHeight, rowIndex) => {
+    rowTops[rowIndex] = nextTop;
+    nextTop += rowHeight + (rowIndex < displayRows - 1 ? GRID_GAP : 0);
+  });
+
+  return {
+    gridHeight: nextTop,
+    rowHeights,
+    rowTops,
+  };
+};
+
+interface BoardPiecePixelSizeOptions {
+  viewportWidth: number;
+  boardScale?: number;
+  orientation?: BoardOrientation;
+}
+
+export interface BoardPieceRenderMetrics {
+  pixelSize: number;
+  artScale: number;
+  artOffsetY: number;
+}
+
+export const getBoardPieceRenderMetrics = ({
+  viewportWidth,
+  boardScale = 1,
+  orientation = 'horizontal',
+}: BoardPiecePixelSizeOptions): BoardPieceRenderMetrics => {
+  const displayCols = orientation === 'vertical' ? BOARD_ROWS : BOARD_COLS;
+  const boardWidth = Math.min(viewportWidth - urTheme.spacing.lg, urTheme.layout.boardMax) * boardScale;
+  const gridWidth = boardWidth - FRAME_PADDING * 2 - INNER_PADDING * 2;
+  const cellSize = gridWidth / displayCols;
+  const tileShellPadding = Math.max(MIN_TILE_SHELL_PADDING, Math.round(cellSize * 0.04));
+  const pixelSize = Math.max(18, Math.round(cellSize - tileShellPadding * 2));
+
+  return {
+    pixelSize,
+    artScale: BOARD_PIECE_ART_SCALE,
+    artOffsetY: Math.round(pixelSize * BOARD_PIECE_ART_SCALE * BOARD_PIECE_ART_OFFSET_Y_RATIO * 100) / 100,
+  };
+};
+
+export const getBoardPiecePixelSize = (options: BoardPiecePixelSizeOptions): number =>
+  getBoardPieceRenderMetrics(options).pixelSize;
+
+export const getBoardTileFocusFrame = ({
+  cellHeight,
+  cellSize,
+  col,
+  orientation = 'horizontal',
+  row,
+}: BoardTileLandingOffsetOptions): BoardTileFocusFrame => {
+  const resolvedCellHeight = cellHeight ?? cellSize;
+
+  if (orientation !== 'vertical') {
+    return {
+      centerX: cellSize / 2,
+      centerY: resolvedCellHeight / 2,
+      height: resolvedCellHeight,
+      left: 0,
+      top: 0,
+      width: cellSize,
+    };
+  }
+
+  const displayRow = col;
+  const displayCol = BOARD_ROWS - 1 - row;
+  const frameRatio =
+    VERTICAL_BOARD_TILE_FOCUS_FRAME_RATIOS[displayRow]?.[displayCol] ??
+    DEFAULT_VERTICAL_BOARD_TILE_FOCUS_FRAME_RATIO;
+  const width = Math.round(cellSize * frameRatio.width * 100) / 100;
+  const height = Math.round(resolvedCellHeight * frameRatio.height * 100) / 100;
+  const rawLeft = cellSize * frameRatio.centerX - width / 2;
+  const rawTop = resolvedCellHeight * frameRatio.centerY - height / 2;
+  const left = Math.round(clamp(rawLeft, 0, Math.max(0, cellSize - width)) * 100) / 100;
+  const top = Math.round(clamp(rawTop, 0, Math.max(0, resolvedCellHeight - height)) * 100) / 100;
+
+  return {
+    centerX: Math.round((left + width / 2) * 100) / 100,
+    centerY: Math.round((top + height / 2) * 100) / 100,
+    height,
+    left,
+    top,
+    width,
+  };
+};
+
+export const getBoardTileLandingOffset = ({
+  cellHeight,
+  cellSize,
+  col,
+  orientation = 'horizontal',
+  row,
+}: BoardTileLandingOffsetOptions): Point => {
+  const focusFrame = getBoardTileFocusFrame({
+    cellHeight,
+    cellSize,
+    col,
+    orientation,
+    row,
+  });
+
+  return {
+    x: Math.round((focusFrame.centerX - cellSize / 2) * 100) / 100,
+    y: Math.round((focusFrame.centerY - (cellHeight ?? cellSize) / 2) * 100) / 100,
+  };
+};
+
+export const getBoardScoreExitLogicalCoord = (path: readonly Coordinates[]): Coordinates | null => {
+  const finalCoord = path[path.length - 1];
+
+  if (!finalCoord) {
+    return null;
+  }
+
+  const previousCoord = path[path.length - 2];
+
+  if (!previousCoord) {
+    return {
+      row: finalCoord.row,
+      col: finalCoord.col - 1,
+    };
+  }
+
+  return {
+    row: finalCoord.row + (finalCoord.row - previousCoord.row),
+    col: finalCoord.col + (finalCoord.col - previousCoord.col),
+  };
+};
+
+// Gameplay geometry is canonical; adjust this object if the PNG asset changes.
+const BOARD_ART_ALIGNMENT: BoardArtAlignmentConfig = {
+  offsetX: 0,
+  offsetY: 0,
+  scale: 1,
+  insets: VERTICAL_BOARD_ART_INSETS,
+};
+
+const areMovesEqual = (
+  first: MoveAction | null | undefined,
+  second: MoveAction | null | undefined,
+) =>
+  !!first &&
+  !!second &&
+  first.pieceId === second.pieceId &&
+  first.fromIndex === second.fromIndex &&
+  first.toIndex === second.toIndex;
 
 export const Board: React.FC<BoardProps> = ({
   showRailHints = false,
+  autoMoveHintEnabled = false,
   highlightMode = 'theatrical',
   boardScale = 1,
   orientation = 'horizontal',
@@ -512,56 +461,169 @@ export const Board: React.FC<BoardProps> = ({
   validMovesOverride,
   onMakeMoveOverride,
   playerColorOverride,
+  cosmeticPlayerColor,
   allowInteraction = true,
+  freezeMotion = false,
+  onInteraction,
+  onBoardImageLayout,
+  highlightedPieceId = null,
+  highlightedPieceColor = null,
+  onHighlightedPieceSettled,
+  onSelectedPieceChange,
+  onAnimatedMoveStateChange,
 }) => {
   const storeGameState = useGameStore((state) => state.gameState);
   const storeValidMoves = useGameStore((state) => state.validMoves);
   const storeMakeMove = useGameStore((state) => state.makeMove);
+  const storeOnlineMode = useGameStore((state) => state.onlineMode);
   const storePlayerColor = useGameStore((state) => state.playerColor);
+  const storeAuthoritativeHistoryCount = useGameStore((state) => state.authoritativeHistoryCount) ?? 0;
+  const { board, boardImageSource } = useCosmeticTheme();
   const { width } = useWindowDimensions();
+  const isWebPlatform = Platform.OS === 'web';
   const [selectedMove, setSelectedMove] = useState<MoveAction | null>(null);
+  const [hoveredMove, setHoveredMove] = useState<MoveAction | null>(null);
+  const [blockedPreview, setBlockedPreview] = useState<PreviewState | null>(null);
+  const [animatedMove, setAnimatedMove] = useState<AnimatedBoardMove | null>(null);
+  const [invalidPieceFeedback, setInvalidPieceFeedback] = useState<{ pieceId: string | null; token: number }>({
+    pieceId: null,
+    token: 0,
+  });
 
   const cuePulse = useSharedValue(0);
   const scoreCuePulse = useSharedValue(0);
   const previewPulse = useSharedValue(0);
+  const movingPieceProgress = useSharedValue(0);
+  const movingPieceLift = useSharedValue(0);
+  const movingPieceImpact = useSharedValue(0);
+  const movingPieceLanding = useSharedValue(0);
+  const capturedPieceCrush = useSharedValue(0);
 
   const gameState = gameStateOverride ?? storeGameState;
   const validMoves = validMovesOverride ?? storeValidMoves;
   const makeMove = onMakeMoveOverride ?? storeMakeMove;
   const playerColor = playerColorOverride ?? storePlayerColor;
+  const historyEntryCount = gameStateOverride
+    ? gameState.history.length
+    : storeOnlineMode === 'nakama'
+      ? Math.max(storeAuthoritativeHistoryCount, gameState.history.length)
+      : gameState.history.length;
+  const notifyInteraction = React.useCallback(() => {
+    onInteraction?.();
+  }, [onInteraction]);
+  const clearInvalidPieceFeedback = React.useCallback(() => {
+    setInvalidPieceFeedback((current) =>
+      current.pieceId === null ? current : { pieceId: null, token: current.token },
+    );
+  }, []);
+  const triggerInvalidPieceFeedback = React.useCallback((pieceId: string) => {
+    setInvalidPieceFeedback((current) => ({
+      pieceId,
+      token: current.token + 1,
+    }));
+  }, []);
+  const clearAnimatedMove = React.useCallback(() => {
+    const settledHighlight = animatedExternalHighlightRef.current;
+    animatedExternalHighlightRef.current = null;
+    setAnimatedMove(null);
+    if (settledHighlight) {
+      onHighlightedPieceSettled?.(settledHighlight.pieceId, settledHighlight.color);
+    }
+  }, [onHighlightedPieceSettled]);
   const isVertical = orientation === 'vertical';
   const displayRows = isVertical ? BOARD_COLS : BOARD_ROWS;
   const displayCols = isVertical ? BOARD_ROWS : BOARD_COLS;
+  const pathDefinition = useMemo(
+    () => getPathVariantDefinition(gameState.matchConfig.pathVariant),
+    [gameState.matchConfig.pathVariant],
+  );
+  const resolvedBoardImageSource = useMemo(
+    () =>
+      gameState.matchConfig.boardAssetKey
+        ? getBoardImageSource(gameState.matchConfig.boardAssetKey)
+        : boardImageSource,
+    [boardImageSource, gameState.matchConfig.boardAssetKey],
+  );
+  const fogOfWarEnabled = gameState.matchConfig.fogOfWar === true;
+  const pathLength = pathDefinition.pathLength;
+  const previousGameStateRef = React.useRef<GameState | null>(null);
+  const previousHistoryCountRef = React.useRef<number>(historyEntryCount);
+  const lastAnimatedMoveSignatureRef = React.useRef<string | null>(null);
+  const previousLayoutHistoryRef = React.useRef<readonly string[]>(gameState.history);
+  const previousLayoutHistoryCountRef = React.useRef<number>(historyEntryCount);
+  const autoCommitMoveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const animatedExternalHighlightRef = React.useRef<{ pieceId: string; color: PlayerColor } | null>(null);
+  const highlightedPieceIdRef = React.useRef<string | null>(highlightedPieceId);
+  const highlightedPieceColorRef = React.useRef<PlayerColor | null>(highlightedPieceColor);
+  const getPathForColor = React.useCallback(
+    (color: 'light' | 'dark') => (color === 'light' ? pathDefinition.light : pathDefinition.dark),
+    [pathDefinition.dark, pathDefinition.light],
+  );
 
   const boardWidth = useMemo(
     () => Math.min(width - urTheme.spacing.lg, urTheme.layout.boardMax) * boardScale,
     [boardScale, width],
   );
 
-  const cellSize = useMemo(() => {
-    const gridWidth = boardWidth - FRAME_PADDING * 2 - INNER_PADDING * 2;
-    return gridWidth / displayCols;
-  }, [boardWidth, displayCols]);
+  // Gameplay coordinates derive from this layout and remain the source of truth.
+  const boardLayout = useMemo<BoardRenderLayout>(() => {
+    const frameWidth = boardWidth;
+    const innerGridLeft = FRAME_PADDING + INNER_PADDING;
+    const innerGridTop = FRAME_PADDING + INNER_PADDING;
+    const gridWidth = frameWidth - FRAME_PADDING * 2 - INNER_PADDING * 2;
+    const cellSize = gridWidth / displayCols;
+    const { gridHeight, rowHeights, rowTops } = buildRowMetrics(displayRows, cellSize, orientation);
+    const frameHeight = FRAME_PADDING * 2 + INNER_PADDING * 2 + gridHeight;
+
+    return {
+      cellSize,
+      gridWidth,
+      gridHeight,
+      frameWidth,
+      frameHeight,
+      innerGridLeft,
+      innerGridTop,
+      rowHeights,
+      rowTops,
+    };
+  }, [boardWidth, displayCols, displayRows, orientation]);
+
   const tileShellPadding = useMemo(
-    () => Math.max(MIN_TILE_SHELL_PADDING, Math.round(cellSize * 0.04)),
-    [cellSize],
+    () => Math.max(MIN_TILE_SHELL_PADDING, Math.round(boardLayout.cellSize * 0.04)),
+    [boardLayout.cellSize],
   );
   const renderedTileSize = useMemo(
-    () => Math.max(18, Math.round(cellSize - tileShellPadding * 2)),
-    [cellSize, tileShellPadding],
+    () => Math.max(18, Math.round(boardLayout.cellSize - tileShellPadding * 2)),
+    [boardLayout.cellSize, tileShellPadding],
   );
-  const gridHeight = cellSize * displayRows + GRID_GAP * Math.max(0, displayRows - 1);
-  const frameHeight = FRAME_PADDING * 2 + INNER_PADDING * 2 + gridHeight;
-  const gridOrigin = {
-    x: FRAME_PADDING + INNER_PADDING,
-    y: FRAME_PADDING + INNER_PADDING,
-  };
-  const frameBand = useMemo(
-    () => Math.max(5, Math.min(FRAME_PADDING + INNER_PADDING - 2, Math.round(cellSize * 0.1))),
-    [cellSize],
+  const getRenderedTileHeight = React.useCallback(
+    (displayRow: number) =>
+      Math.max(
+        18,
+        Math.round((boardLayout.rowHeights[displayRow] ?? boardLayout.cellSize) - tileShellPadding * 2),
+      ),
+    [boardLayout.cellSize, boardLayout.rowHeights, tileShellPadding],
+  );
+  const boardPieceRenderMetrics = useMemo(
+    () => getBoardPieceRenderMetrics({ viewportWidth: width, boardScale, orientation }),
+    [boardScale, orientation, width],
+  );
+  const boardPiecePixelSize = boardPieceRenderMetrics.pixelSize;
+  const boardPieceArtScale = boardPieceRenderMetrics.artScale;
+  const boardPieceArtOffsetY = boardPieceRenderMetrics.artOffsetY;
+  const spawnCueSize = useMemo(
+    () => Math.max(SPAWN_CUE_MIN_SIZE, Math.round(boardPiecePixelSize * 1.08)),
+    [boardPiecePixelSize],
+  );
+  const spawnCueOffsetDistance = useMemo(
+    () =>
+      boardLayout.cellSize / 2 +
+      spawnCueSize / 2 +
+      Math.max(8, Math.round(boardLayout.cellSize * 0.08)),
+    [boardLayout.cellSize, spawnCueSize],
   );
 
-  const mapLogicalToDisplayCoord = (r: number, c: number): { row: number; col: number } => {
+  const mapLogicalToDisplayCoord = React.useCallback((r: number, c: number): { row: number; col: number } => {
     if (!isVertical) {
       return { row: r, col: c };
     }
@@ -570,7 +632,7 @@ export const Board: React.FC<BoardProps> = ({
       row: c,
       col: BOARD_ROWS - 1 - r,
     };
-  };
+  }, [isVertical]);
 
   const mapDisplayToLogicalCoord = (r: number, c: number): { row: number; col: number } => {
     if (!isVertical) {
@@ -583,61 +645,52 @@ export const Board: React.FC<BoardProps> = ({
     };
   };
 
-  const mapIndexToCoord = (color: 'light' | 'dark', index: number, r: number, c: number) => {
-    const path = color === 'light' ? PATH_LIGHT : PATH_DARK;
+  const isGapCell = (r: number, c: number) => (r === 0 || r === 2) && (c === 4 || c === 5);
+
+  const mapIndexToCoord = React.useCallback((color: 'light' | 'dark', index: number, r: number, c: number) => {
+    const path = getPathForColor(color);
     const coord = path[index];
     if (!coord) return false;
     return coord.row === r && coord.col === c;
-  };
+  }, [getPathForColor]);
 
-  const boardSkinCells = useMemo(() => {
-    const rawCells: Omit<BoardSkinCell, 'neighbors'>[] = [];
-    const activeKeys = new Set<string>();
+  const getCellCenter = React.useCallback((r: number, c: number): Point => {
+    const displayCoord = mapLogicalToDisplayCoord(r, c);
+    const rowHeight = boardLayout.rowHeights[displayCoord.row] ?? boardLayout.cellSize;
+    const rowTop = boardLayout.rowTops[displayCoord.row] ?? displayCoord.row * (boardLayout.cellSize + GRID_GAP);
+    const landingOffset = getBoardTileLandingOffset({
+      cellHeight: getRenderedTileHeight(displayCoord.row),
+      cellSize: renderedTileSize,
+      col: c,
+      orientation,
+      row: r,
+    });
 
-    for (let displayRow = 0; displayRow < displayRows; displayRow += 1) {
-      for (let displayCol = 0; displayCol < displayCols; displayCol += 1) {
-        const row = isVertical ? BOARD_ROWS - 1 - displayCol : displayRow;
-        const col = isVertical ? displayRow : displayCol;
-        const isGap = (row === 0 || row === 2) && (col === 4 || col === 5);
-        if (isGap) continue;
+    return {
+      x:
+        boardLayout.innerGridLeft +
+        displayCoord.col * (boardLayout.cellSize + GRID_GAP) +
+        boardLayout.cellSize / 2 +
+        landingOffset.x,
+      y:
+        boardLayout.innerGridTop +
+        rowTop +
+        rowHeight / 2 +
+        landingOffset.y,
+    };
+  }, [
+    boardLayout.cellSize,
+    boardLayout.innerGridLeft,
+    boardLayout.innerGridTop,
+    boardLayout.rowHeights,
+    boardLayout.rowTops,
+    getRenderedTileHeight,
+    mapLogicalToDisplayCoord,
+    orientation,
+    renderedTileSize,
+  ]);
 
-        const key = `${displayRow}:${displayCol}`;
-        activeKeys.add(key);
-        rawCells.push({
-          key,
-          displayRow,
-          displayCol,
-          x: gridOrigin.x + displayCol * cellSize,
-          y: gridOrigin.y + displayRow * (cellSize + GRID_GAP),
-          width: cellSize,
-          height: cellSize,
-        });
-      }
-    }
-
-    return rawCells.map((cell) => ({
-      ...cell,
-      neighbors: {
-        top: activeKeys.has(`${cell.displayRow - 1}:${cell.displayCol}`),
-        right: activeKeys.has(`${cell.displayRow}:${cell.displayCol + 1}`),
-        bottom: activeKeys.has(`${cell.displayRow + 1}:${cell.displayCol}`),
-        left: activeKeys.has(`${cell.displayRow}:${cell.displayCol - 1}`),
-      },
-    }));
-  }, [cellSize, displayCols, displayRows, gridOrigin.x, gridOrigin.y, isVertical]);
-
-  const getCellCenter = (r: number, c: number): Point => ({
-    x: (() => {
-      const displayCoord = mapLogicalToDisplayCoord(r, c);
-      return FRAME_PADDING + INNER_PADDING + displayCoord.col * cellSize + cellSize / 2;
-    })(),
-    y: (() => {
-      const displayCoord = mapLogicalToDisplayCoord(r, c);
-      return FRAME_PADDING + INNER_PADDING + displayCoord.row * (cellSize + GRID_GAP) + cellSize / 2;
-    })(),
-  });
-
-  const projectLogicalOffset = (x: number, y: number): Point => {
+  const projectLogicalOffset = React.useCallback((x: number, y: number): Point => {
     if (!isVertical) {
       return { x, y };
     }
@@ -646,133 +699,240 @@ export const Board: React.FC<BoardProps> = ({
       x: -y,
       y: x,
     };
-  };
+  }, [isVertical]);
 
-  const coordForPathIndex = (color: 'light' | 'dark', index: number): Point | null => {
-    const path = color === 'light' ? PATH_LIGHT : PATH_DARK;
+  const coordForPathIndex = React.useCallback((color: 'light' | 'dark', index: number): Point | null => {
+    const path = getPathForColor(color);
 
     if (index === -1) {
       const startCenter = getCellCenter(path[0].row, path[0].col);
-      const reserveOffset = projectLogicalOffset(cellSize * 0.58, 0);
+      const reserveOffset = projectLogicalOffset(spawnCueOffsetDistance, 0);
       return {
         x: startCenter.x + reserveOffset.x,
         y: startCenter.y + reserveOffset.y,
       };
     }
 
-    if (index === PATH_LENGTH) {
-      const finalCenter = getCellCenter(path[path.length - 1].row, path[path.length - 1].col);
-      const finishOffset = projectLogicalOffset(cellSize * 0.95, 0);
-      return {
-        x: finalCenter.x + finishOffset.x,
-        y: finalCenter.y + finishOffset.y,
-      };
+    if (index === pathLength) {
+      const scoreExitCoord = getBoardScoreExitLogicalCoord(path);
+
+      if (!scoreExitCoord) {
+        return null;
+      }
+
+      return getCellCenter(scoreExitCoord.row, scoreExitCoord.col);
     }
 
     const coord = path[index];
     if (!coord) return null;
     return getCellCenter(coord.row, coord.col);
-  };
+  }, [
+    getCellCenter,
+    getPathForColor,
+    pathLength,
+    projectLogicalOffset,
+    spawnCueOffsetDistance,
+  ]);
 
-  const getPieceAt = (r: number, c: number): { id: string; color: 'light' | 'dark' } | undefined => {
+  const buildPathPoints = React.useCallback(
+    (color: 'light' | 'dark', fromIndex: number, toIndex: number): Point[] => {
+      const points: Point[] = [];
+      const cappedToIndex = Math.min(toIndex, pathLength);
+
+      if (fromIndex === -1) {
+        const reservePoint = coordForPathIndex(color, -1);
+        if (reservePoint) {
+          points.push(reservePoint);
+        }
+
+        for (let index = 0; index <= Math.min(cappedToIndex, pathLength - 1); index += 1) {
+          const point = coordForPathIndex(color, index);
+          if (point) {
+            points.push(point);
+          }
+        }
+      } else {
+        const startPoint = coordForPathIndex(color, fromIndex);
+        if (startPoint) {
+          points.push(startPoint);
+        }
+
+        for (let index = fromIndex + 1; index <= Math.min(cappedToIndex, pathLength - 1); index += 1) {
+          const point = coordForPathIndex(color, index);
+          if (point) {
+            points.push(point);
+          }
+        }
+      }
+
+      if (cappedToIndex === pathLength) {
+        const finishPoint = coordForPathIndex(color, pathLength);
+        if (finishPoint) {
+          points.push(finishPoint);
+        }
+      }
+
+      return points;
+    },
+    [coordForPathIndex, pathLength],
+  );
+
+  const buildAnimatedMove = React.useCallback(
+    (
+      color: 'light' | 'dark',
+      pieceId: string,
+      fromIndex: number,
+      toIndex: number,
+      capturedPiece: AnimatedBoardMove['capturedPiece'] = null,
+    ): AnimatedBoardMove | null => {
+      const points = buildPathPoints(color, fromIndex, toIndex);
+      if (points.length < 2) {
+        return null;
+      }
+
+      let totalDistance = 0;
+      const cumulativeDistances = [0];
+
+      for (let index = 1; index < points.length; index += 1) {
+        const previous = points[index - 1];
+        const current = points[index];
+        totalDistance += Math.hypot(current.x - previous.x, current.y - previous.y);
+        cumulativeDistances.push(totalDistance);
+      }
+
+      return {
+        capturedPiece,
+        color,
+        cumulativeDistances,
+        durationMs: Math.min(
+          MOVE_SLIDE_MAX_DURATION_MS,
+          Math.max(
+            MOVE_SLIDE_MIN_DURATION_MS,
+            MOVE_SLIDE_BASE_DURATION_MS + (points.length - 1) * MOVE_SLIDE_STEP_DURATION_MS,
+          ),
+        ),
+        isCaptureMove: capturedPiece !== null,
+        isScoringMove: toIndex === pathLength,
+        pieceId,
+        points,
+        totalDistance,
+      };
+    },
+    [buildPathPoints, pathLength],
+  );
+  const buildAnimatedMoveRef = React.useRef(buildAnimatedMove);
+
+  useEffect(() => {
+    buildAnimatedMoveRef.current = buildAnimatedMove;
+  }, [buildAnimatedMove]);
+
+  const getPieceAt = React.useCallback((r: number, c: number): BoardOccupant | undefined => {
     const lightPiece = gameState.light.pieces.find(
       (piece) =>
         !piece.isFinished && piece.position !== -1 && mapIndexToCoord('light', piece.position, r, c),
     );
-    if (lightPiece) return { id: lightPiece.id, color: 'light' };
+    if (lightPiece) return { id: lightPiece.id, color: 'light', position: lightPiece.position };
 
     const darkPiece = gameState.dark.pieces.find(
       (piece) => !piece.isFinished && piece.position !== -1 && mapIndexToCoord('dark', piece.position, r, c),
     );
-    if (darkPiece) return { id: darkPiece.id, color: 'dark' };
+    if (darkPiece) return { id: darkPiece.id, color: 'dark', position: darkPiece.position };
 
     return undefined;
-  };
+  }, [gameState.dark.pieces, gameState.light.pieces, mapIndexToCoord]);
 
   const assignedPlayerColor: 'light' | 'dark' | null = playerColor === 'light' || playerColor === 'dark'
     ? playerColor
     : null;
 
-  const mapAssignedIndexToCoord = (index: number, r: number, c: number) =>
-    assignedPlayerColor ? mapIndexToCoord(assignedPlayerColor, index, r, c) : false;
+  const mapAssignedIndexToCoord = React.useCallback(
+    (index: number, r: number, c: number) =>
+      assignedPlayerColor ? mapIndexToCoord(assignedPlayerColor, index, r, c) : false,
+    [assignedPlayerColor, mapIndexToCoord],
+  );
 
   const isMyTurn = assignedPlayerColor !== null && gameState.currentTurn === assignedPlayerColor;
-  const isInteractiveTurn = allowInteraction && isMyTurn;
+  const isInteractiveTurn = !freezeMotion && allowInteraction && isMyTurn;
+  const clearAutoCommitMoveTimer = React.useCallback(() => {
+    if (autoCommitMoveTimerRef.current) {
+      clearTimeout(autoCommitMoveTimerRef.current);
+      autoCommitMoveTimerRef.current = null;
+    }
+  }, []);
 
   const spawnMove = useMemo(
     () => validMoves.find((move) => move.fromIndex === -1) ?? null,
     [validMoves],
   );
-  const scoringMoves = useMemo(() => validMoves.filter((move) => move.toIndex === PATH_LENGTH), [validMoves]);
-
+  const scoringMoves = useMemo(() => validMoves.filter((move) => move.toIndex === pathLength), [pathLength, validMoves]);
   const spawnCueColor: 'light' | 'dark' = gameState.currentTurn;
   const hasScoringMove = scoringMoves.length > 0;
-  const scoreCueSize = Math.round(Math.min(Math.max(cellSize * 0.92, SCORE_CUE_MIN_SIZE), SCORE_CUE_MAX_SIZE));
+  const scoreCueSize = Math.round(
+    Math.min(Math.max(boardLayout.cellSize * 0.92, SCORE_CUE_MIN_SIZE), SCORE_CUE_MAX_SIZE),
+  );
 
   const spawnCueAnchor = spawnMove
     ? (() => {
-        const start = spawnCueColor === 'light' ? PATH_LIGHT[0] : PATH_DARK[0];
-        const startCenter = getCellCenter(start.row, start.col);
-        const spawnOffset = projectLogicalOffset(cellSize * 0.58, 0);
-        return {
-          x: startCenter.x + spawnOffset.x,
-          y: startCenter.y + spawnOffset.y,
-        };
-      })()
+      const start = getPathForColor(spawnCueColor)[0];
+      const startCenter = getCellCenter(start.row, start.col);
+      const spawnOffset = projectLogicalOffset(spawnCueOffsetDistance, 0);
+      return {
+        x: startCenter.x + spawnOffset.x,
+        y: startCenter.y + spawnOffset.y,
+      };
+    })()
     : null;
 
   const scoreCueAnchor =
     hasScoringMove && assignedPlayerColor
       ? (() => {
-          const path = assignedPlayerColor === 'light' ? PATH_LIGHT : PATH_DARK;
-          const final = path[path.length - 1];
-          return getCellCenter(final.row, final.col - 1);
-        })()
+        const path = getPathForColor(assignedPlayerColor);
+        const scoreExitCoord = getBoardScoreExitLogicalCoord(path);
+
+        if (!scoreExitCoord) {
+          return null;
+        }
+
+        return getCellCenter(scoreExitCoord.row, scoreExitCoord.col);
+      })()
       : null;
 
-  const previewPoints = (() => {
-    if (!selectedMove) return [] as Point[];
-
-    const color: 'light' | 'dark' = selectedMove.pieceId.startsWith('dark') ? 'dark' : 'light';
-    const points: Point[] = [];
-
-    if (selectedMove.fromIndex === -1) {
-      const reservePoint = coordForPathIndex(color, -1);
-      if (reservePoint) {
-        points.push(reservePoint);
-      }
-      for (let index = 0; index <= Math.min(selectedMove.toIndex, PATH_LENGTH - 1); index += 1) {
-        const point = coordForPathIndex(color, index);
-        if (point) {
-          points.push(point);
-        }
-      }
-    } else {
-      const startPoint = coordForPathIndex(color, selectedMove.fromIndex);
-      if (startPoint) {
-        points.push(startPoint);
-      }
-      for (
-        let index = selectedMove.fromIndex + 1;
-        index <= Math.min(selectedMove.toIndex, PATH_LENGTH - 1);
-        index += 1
-      ) {
-        const point = coordForPathIndex(color, index);
-        if (point) {
-          points.push(point);
-        }
-      }
+  const hintedMove =
+    !selectedMove &&
+    !hoveredMove &&
+    autoMoveHintEnabled &&
+    isInteractiveTurn &&
+    gameState.phase === 'moving' &&
+    validMoves.length === 1
+      ? validMoves[0]
+      : null;
+  const validPreview = selectedMove ?? hoveredMove ?? hintedMove;
+  const previewState = useMemo<PreviewState | null>(() => {
+    if (blockedPreview) {
+      return blockedPreview;
     }
 
-    if (selectedMove.toIndex === PATH_LENGTH) {
-      const finishPoint = coordForPathIndex(color, PATH_LENGTH);
-      if (finishPoint) {
-        points.push(finishPoint);
-      }
+    if (!validPreview) {
+      return null;
     }
 
-    return points;
-  })();
+    return {
+      color: validPreview.pieceId.startsWith('dark') ? 'dark' : 'light',
+      fromIndex: validPreview.fromIndex,
+      pieceId: validPreview.pieceId,
+      toIndex: validPreview.toIndex,
+      tone: 'valid',
+    };
+  }, [blockedPreview, validPreview]);
+  const previewTone: PreviewTone = previewState?.tone ?? 'valid';
+
+  const previewPoints = useMemo(() => {
+    if (!previewState) {
+      return [] as Point[];
+    }
+
+    return buildPathPoints(previewState.color, previewState.fromIndex, previewState.toIndex);
+  }, [buildPathPoints, previewState]);
 
   const previewSegments = useMemo(() => {
     const segments: { x: number; y: number; width: number; angle: number }[] = [];
@@ -794,13 +954,104 @@ export const Board: React.FC<BoardProps> = ({
 
     return segments;
   }, [previewPoints]);
+  const previewDestinationPoint = previewPoints[previewPoints.length - 1] ?? null;
+  const boardArtLayout = useMemo<BoardArtImageLayout>(() => {
+    // Fit artwork from gameplay grid measurements so visuals follow interaction geometry.
+    const boardArtInsets = BOARD_ART_ALIGNMENT.insets;
+    const cropWidthRatio = Math.max(0.01, 1 - boardArtInsets.left - boardArtInsets.right);
+    const cropHeightRatio = Math.max(0.01, 1 - boardArtInsets.top - boardArtInsets.bottom);
+    const baseWidth = boardLayout.gridWidth / cropWidthRatio;
+    const baseHeight = boardLayout.gridHeight / cropHeightRatio;
+    const scaledWidth = baseWidth * BOARD_ART_ALIGNMENT.scale;
+    const scaledHeight = baseHeight * BOARD_ART_ALIGNMENT.scale;
+    const baseLeft = boardLayout.innerGridLeft - boardArtInsets.left * baseWidth;
+    const baseTop = boardLayout.innerGridTop - boardArtInsets.top * baseHeight;
+    const centeredLeft = baseLeft - (scaledWidth - baseWidth) / 2 + BOARD_ART_ALIGNMENT.offsetX;
+    const centeredTop = baseTop - (scaledHeight - baseHeight) / 2 + BOARD_ART_ALIGNMENT.offsetY;
+
+    if (isVertical) {
+      return {
+        width: scaledWidth,
+        height: scaledHeight,
+        left: centeredLeft,
+        top: centeredTop,
+      };
+    }
+
+    const horizontalBaseWidth = boardLayout.frameHeight;
+    const horizontalBaseHeight = boardLayout.frameWidth;
+    const horizontalWidth = horizontalBaseWidth * BOARD_ART_ALIGNMENT.scale;
+    const horizontalHeight = horizontalBaseHeight * BOARD_ART_ALIGNMENT.scale;
+
+    return {
+      width: horizontalWidth,
+      height: horizontalHeight,
+      left:
+        (boardLayout.frameWidth - horizontalBaseWidth) / 2 -
+        (horizontalWidth - horizontalBaseWidth) / 2 +
+        BOARD_ART_ALIGNMENT.offsetX,
+      top:
+        (boardLayout.frameHeight - horizontalBaseHeight) / 2 -
+        (horizontalHeight - horizontalBaseHeight) / 2 +
+        BOARD_ART_ALIGNMENT.offsetY,
+      rotate: '-90deg',
+    };
+  }, [boardLayout, isVertical]);
+
+  const debugPlayableCells = (() => {
+    const cells: { key: string; left: number; top: number; centerX: number; centerY: number; height: number }[] = [];
+
+    for (let displayRow = 0; displayRow < displayRows; displayRow += 1) {
+      for (let displayCol = 0; displayCol < displayCols; displayCol += 1) {
+        const { row: r, col: c } = mapDisplayToLogicalCoord(displayRow, displayCol);
+        if (isGapCell(r, c)) {
+          continue;
+        }
+
+        const rowHeight = boardLayout.rowHeights[displayRow] ?? boardLayout.cellSize;
+        const rowTop = boardLayout.rowTops[displayRow] ?? displayRow * (boardLayout.cellSize + GRID_GAP);
+        const left = boardLayout.innerGridLeft + displayCol * (boardLayout.cellSize + GRID_GAP);
+        const top = boardLayout.innerGridTop + rowTop;
+
+        cells.push({
+          key: `${displayRow}-${displayCol}`,
+          left,
+          top,
+          centerX: left + boardLayout.cellSize / 2,
+          centerY: top + rowHeight / 2,
+          height: rowHeight,
+        });
+      }
+    }
+
+    return cells;
+  })();
 
   useEffect(() => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-  }, [gameState.history.length]);
+    if (freezeMotion) {
+      previousLayoutHistoryRef.current = gameState.history;
+      previousLayoutHistoryCountRef.current = historyEntryCount;
+      return;
+    }
+
+    const newHistoryEntries = getAppendedHistoryEntries(
+      previousLayoutHistoryRef.current,
+      previousLayoutHistoryCountRef.current,
+      gameState.history,
+      historyEntryCount,
+    );
+    const didApplyMove = newHistoryEntries.some((entry) => entry.includes('moved to'));
+
+    if (didApplyMove) {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+
+    previousLayoutHistoryRef.current = gameState.history;
+    previousLayoutHistoryCountRef.current = historyEntryCount;
+  }, [freezeMotion, gameState.history, historyEntryCount]);
 
   useEffect(() => {
-    if (!spawnMove) {
+    if (freezeMotion || !spawnMove) {
       cancelAnimation(cuePulse);
       cuePulse.value = withTiming(0, { duration: urTheme.motion.duration.fast });
       return;
@@ -814,10 +1065,10 @@ export const Board: React.FC<BoardProps> = ({
       -1,
       true,
     );
-  }, [cuePulse, spawnMove]);
+  }, [cuePulse, freezeMotion, spawnMove]);
 
   useEffect(() => {
-    if (!isInteractiveTurn || !hasScoringMove) {
+    if (freezeMotion || !isInteractiveTurn || !hasScoringMove) {
       cancelAnimation(scoreCuePulse);
       scoreCuePulse.value = withTiming(0, { duration: urTheme.motion.duration.fast });
       return;
@@ -831,10 +1082,10 @@ export const Board: React.FC<BoardProps> = ({
       -1,
       true,
     );
-  }, [hasScoringMove, isInteractiveTurn, scoreCuePulse]);
+  }, [freezeMotion, hasScoringMove, isInteractiveTurn, scoreCuePulse]);
 
   useEffect(() => {
-    if (!selectedMove) {
+    if (freezeMotion || !previewState) {
       cancelAnimation(previewPulse);
       previewPulse.value = withTiming(0, { duration: urTheme.motion.duration.fast });
       return;
@@ -848,7 +1099,7 @@ export const Board: React.FC<BoardProps> = ({
       -1,
       true,
     );
-  }, [previewPulse, selectedMove]);
+  }, [freezeMotion, previewPulse, previewState]);
 
   useEffect(() => {
     if (!selectedMove) return;
@@ -866,10 +1117,273 @@ export const Board: React.FC<BoardProps> = ({
   }, [selectedMove, validMoves]);
 
   useEffect(() => {
-    setSelectedMove(null);
-  }, [gameState.currentTurn, gameState.phase, gameState.rollValue]);
+    onSelectedPieceChange?.(selectedMove?.pieceId ?? null);
+  }, [onSelectedPieceChange, selectedMove?.pieceId]);
 
-  const executeMove = (move: MoveAction) => {
+  useEffect(() => {
+    if (!hoveredMove) return;
+
+    if (!isInteractiveTurn || gameState.phase !== 'moving') {
+      setHoveredMove(null);
+      return;
+    }
+
+    const stillValid = validMoves.some(
+      (move) =>
+        move.pieceId === hoveredMove.pieceId &&
+        move.fromIndex === hoveredMove.fromIndex &&
+        move.toIndex === hoveredMove.toIndex,
+    );
+
+    if (!stillValid) {
+      setHoveredMove(null);
+    }
+  }, [gameState.phase, hoveredMove, isInteractiveTurn, validMoves]);
+
+  useEffect(() => {
+    clearAutoCommitMoveTimer();
+    setSelectedMove(null);
+    setHoveredMove(null);
+    setBlockedPreview(null);
+  }, [clearAutoCommitMoveTimer, gameState.currentTurn, gameState.phase, gameState.rollValue]);
+
+  useEffect(() => {
+    highlightedPieceIdRef.current = highlightedPieceId;
+    highlightedPieceColorRef.current = highlightedPieceColor;
+  }, [highlightedPieceColor, highlightedPieceId]);
+
+  useEffect(() => {
+    onAnimatedMoveStateChange?.(!freezeMotion && animatedMove !== null);
+  }, [animatedMove, freezeMotion, onAnimatedMoveStateChange]);
+
+  useEffect(() => () => {
+    onAnimatedMoveStateChange?.(false);
+  }, [onAnimatedMoveStateChange]);
+
+  useEffect(() => {
+    if (freezeMotion) {
+      clearAutoCommitMoveTimer();
+      setSelectedMove(null);
+      setHoveredMove(null);
+      setBlockedPreview(null);
+      clearAnimatedMove();
+      previousGameStateRef.current = gameState;
+      previousHistoryCountRef.current = historyEntryCount;
+      lastAnimatedMoveSignatureRef.current = null;
+      return;
+    }
+
+    const previousGameState = previousGameStateRef.current;
+
+    if (!previousGameState) {
+      previousGameStateRef.current = gameState;
+      previousHistoryCountRef.current = historyEntryCount;
+      return;
+    }
+
+    const previousHistoryCount = previousHistoryCountRef.current;
+    if (historyEntryCount === previousHistoryCount) {
+      previousGameStateRef.current = gameState;
+      return;
+    }
+
+    if (historyEntryCount < previousHistoryCount) {
+      previousGameStateRef.current = gameState;
+      previousHistoryCountRef.current = historyEntryCount;
+      lastAnimatedMoveSignatureRef.current = null;
+      return;
+    }
+
+    const newHistoryEntries = getAppendedHistoryEntries(
+      previousGameState.history,
+      previousHistoryCount,
+      gameState.history,
+      historyEntryCount,
+    );
+    const didApplyMove = newHistoryEntries.some((entry) => entry.includes('moved to'));
+
+    if (didApplyMove) {
+      const movingColor = previousGameState.currentTurn;
+      const opponentColor = movingColor === 'light' ? 'dark' : 'light';
+      const previousPieces = previousGameState[movingColor].pieces;
+      const movedPiece = gameState[movingColor].pieces.find((piece) => {
+        const previousPiece = previousPieces.find((candidate) => candidate.id === piece.id);
+        if (!previousPiece) {
+          return false;
+        }
+
+        return previousPiece.position !== piece.position || previousPiece.isFinished !== piece.isFinished;
+      });
+      const previousPiece = movedPiece
+        ? previousPieces.find((candidate) => candidate.id === movedPiece.id) ?? null
+        : null;
+      const previousOpponentPieces = previousGameState[opponentColor].pieces;
+      const capturedPiece = previousOpponentPieces.find((piece) => {
+        if (piece.isFinished || piece.position < 0) {
+          return false;
+        }
+
+        const nextPiece = gameState[opponentColor].pieces.find((candidate) => candidate.id === piece.id);
+
+        return !!nextPiece && !nextPiece.isFinished && nextPiece.position === -1;
+      });
+
+      if (movedPiece && previousPiece) {
+        const nextAnimatedMove = buildAnimatedMoveRef.current(
+          movingColor,
+          movedPiece.id,
+          previousPiece.position,
+          movedPiece.position,
+          capturedPiece
+            ? {
+              color: opponentColor,
+              id: capturedPiece.id,
+            }
+            : null,
+        );
+
+        if (nextAnimatedMove) {
+          const animationSignature = [
+            historyEntryCount,
+            movingColor,
+            movedPiece.id,
+            previousPiece.position,
+            movedPiece.position,
+            capturedPiece?.id ?? 'none',
+          ].join(':');
+
+          if (lastAnimatedMoveSignatureRef.current !== animationSignature) {
+            lastAnimatedMoveSignatureRef.current = animationSignature;
+            setAnimatedMove(nextAnimatedMove);
+          }
+        }
+      }
+    }
+
+    previousGameStateRef.current = gameState;
+    previousHistoryCountRef.current = historyEntryCount;
+  }, [clearAnimatedMove, clearAutoCommitMoveTimer, freezeMotion, gameState, historyEntryCount]);
+
+  useEffect(() => {
+    if (freezeMotion || !animatedMove) {
+      cancelAnimation(movingPieceProgress);
+      cancelAnimation(movingPieceLift);
+      cancelAnimation(movingPieceImpact);
+      cancelAnimation(movingPieceLanding);
+      cancelAnimation(capturedPieceCrush);
+      movingPieceProgress.value = 0;
+      movingPieceLift.value = 0;
+      movingPieceImpact.value = 0;
+      movingPieceLanding.value = 0;
+      capturedPieceCrush.value = 0;
+      if (freezeMotion && animatedMove) {
+        clearAnimatedMove();
+      }
+      return;
+    }
+
+    movingPieceProgress.value = 0;
+    movingPieceLift.value = 0;
+    movingPieceImpact.value = 0;
+    movingPieceLanding.value = 0;
+    capturedPieceCrush.value = 0;
+    animatedExternalHighlightRef.current =
+      highlightedPieceIdRef.current &&
+      highlightedPieceColorRef.current === animatedMove.color &&
+      highlightedPieceIdRef.current === animatedMove.pieceId
+        ? {
+            pieceId: highlightedPieceIdRef.current,
+            color: highlightedPieceColorRef.current,
+          }
+        : null;
+    movingPieceLift.value = withSequence(
+      withTiming(1, {
+        duration: Math.max(90, Math.round(animatedMove.durationMs * 0.32)),
+        easing: Easing.out(Easing.cubic),
+      }),
+      withTiming(0, {
+        duration: Math.max(120, Math.round(animatedMove.durationMs * 0.68)),
+        easing: Easing.inOut(Easing.quad),
+      }),
+    );
+    movingPieceProgress.value = withTiming(
+      animatedMove.totalDistance,
+      {
+        duration: animatedMove.durationMs,
+        easing: Easing.inOut(Easing.cubic),
+      },
+      (finished) => {
+        if (!finished) {
+          return;
+        }
+
+        if (animatedMove.isCaptureMove) {
+          movingPieceImpact.value = withSequence(
+            withTiming(1, {
+              duration: 80,
+              easing: Easing.out(Easing.cubic),
+            }),
+            withTiming(0, {
+              duration: 150,
+              easing: Easing.out(Easing.back(1.5)),
+            }),
+          );
+          capturedPieceCrush.value = withTiming(1, {
+            duration: 190,
+            easing: Easing.in(Easing.cubic),
+          }, (crushed) => {
+            if (crushed) {
+              runOnJS(clearAnimatedMove)();
+            }
+          });
+          return;
+        }
+
+        if (animatedMove.isScoringMove) {
+          movingPieceLanding.value = withSequence(
+            withTiming(1, {
+              duration: 110,
+              easing: Easing.out(Easing.quad),
+            }),
+            withTiming(0, {
+              duration: 170,
+              easing: Easing.out(Easing.back(1.4)),
+            }, (settled) => {
+              if (settled) {
+                runOnJS(clearAnimatedMove)();
+              }
+            }),
+          );
+          return;
+        }
+
+        runOnJS(clearAnimatedMove)();
+      },
+    );
+
+    return () => {
+      cancelAnimation(movingPieceProgress);
+      cancelAnimation(movingPieceLift);
+      cancelAnimation(movingPieceImpact);
+      cancelAnimation(movingPieceLanding);
+      cancelAnimation(capturedPieceCrush);
+    };
+  }, [
+    freezeMotion,
+    animatedMove,
+    capturedPieceCrush,
+    clearAnimatedMove,
+    movingPieceImpact,
+    movingPieceLanding,
+    movingPieceLift,
+    movingPieceProgress,
+  ]);
+
+  useEffect(() => () => {
+    clearAutoCommitMoveTimer();
+  }, [clearAutoCommitMoveTimer]);
+
+  const executeMove = React.useCallback((move: MoveAction) => {
     console.info('[Board][executeMove]', {
       pieceId: move.pieceId,
       fromIndex: move.fromIndex,
@@ -878,31 +1392,81 @@ export const Board: React.FC<BoardProps> = ({
       turn: gameState.currentTurn,
       playerColor: assignedPlayerColor,
     });
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.spring);
+    clearAutoCommitMoveTimer();
+    setBlockedPreview(null);
     makeMove(move);
     setSelectedMove(null);
-  };
+    setHoveredMove(null);
+  }, [
+    gameState.phase,
+    gameState.currentTurn,
+    assignedPlayerColor,
+    clearAutoCommitMoveTimer,
+    makeMove,
+  ]);
+
+  const beginMoveSelection = React.useCallback(
+    (move: MoveAction) => {
+      if (!isInteractiveTurn || gameState.phase !== 'moving') {
+        return;
+      }
+
+      clearInvalidPieceFeedback();
+      setBlockedPreview(null);
+      setHoveredMove(null);
+      setSelectedMove(move);
+    },
+    [clearInvalidPieceFeedback, gameState.phase, isInteractiveTurn],
+  );
+
+  const isMoveValid = (move: MoveAction | null | undefined): move is MoveAction =>
+    Boolean(
+      move &&
+      validMoves.some(
+        (candidate) =>
+          candidate.pieceId === move.pieceId &&
+          candidate.fromIndex === move.fromIndex &&
+          candidate.toIndex === move.toIndex,
+      ),
+    );
 
   const handleSpawnCuePress = () => {
+    notifyInteraction();
     if (!spawnMove || !isInteractiveTurn || gameState.phase !== 'moving') return;
+    clearInvalidPieceFeedback();
+    setBlockedPreview(null);
+    setHoveredMove(null);
+    executeMove(spawnMove);
+  };
 
-    if (
-      selectedMove &&
-      selectedMove.pieceId === spawnMove.pieceId &&
-      selectedMove.fromIndex === spawnMove.fromIndex &&
-      selectedMove.toIndex === spawnMove.toIndex
-    ) {
-      executeMove(spawnMove);
-      return;
-    }
+  const handleSpawnCueHoverIn = () => {
+    if (!spawnMove || !isInteractiveTurn || gameState.phase !== 'moving' || !!selectedMove) return;
+    setBlockedPreview(null);
+    setHoveredMove(spawnMove);
+  };
 
-    setSelectedMove(spawnMove);
+  const handleSpawnCueHoverOut = () => {
+    if (!spawnMove) return;
+    setHoveredMove((current) => {
+      if (!current) return null;
+      if (
+        current.pieceId === spawnMove.pieceId &&
+        current.fromIndex === spawnMove.fromIndex &&
+        current.toIndex === spawnMove.toIndex
+      ) {
+        return null;
+      }
+      return current;
+    });
   };
 
   const handleScoreCuePress = () => {
+    notifyInteraction();
     if (!isInteractiveTurn || gameState.phase !== 'moving') return;
+    clearInvalidPieceFeedback();
+    setBlockedPreview(null);
 
-    if (selectedMove && selectedMove.toIndex === PATH_LENGTH) {
+    if (selectedMove && selectedMove.toIndex === pathLength) {
       const selectedScoringMove = validMoves.find(
         (move) =>
           move.pieceId === selectedMove.pieceId &&
@@ -922,48 +1486,130 @@ export const Board: React.FC<BoardProps> = ({
     executeMove(fallbackScoringMove);
   };
 
-  const handleTilePress = (r: number, c: number) => {
+  const handlePreviewDestinationPress = () => {
+    notifyInteraction();
+    if (!isInteractiveTurn || gameState.phase !== 'moving' || !validPreview || !isMoveValid(validPreview)) {
+      return;
+    }
+
+    clearInvalidPieceFeedback();
+    setBlockedPreview(null);
+    executeMove(validPreview);
+  };
+
+  const handleTilePress = React.useCallback((r: number, c: number) => {
+    notifyInteraction();
     if (!assignedPlayerColor || !isInteractiveTurn || gameState.phase !== 'moving') return;
+    const occupant = getPieceAt(r, c);
+    const playerPiece = occupant && occupant.color === assignedPlayerColor ? occupant : undefined;
 
     const moveFromTile = validMoves.find(
       (move) => move.fromIndex >= 0 && mapAssignedIndexToCoord(move.fromIndex, r, c),
     );
 
     if (moveFromTile) {
-      if (
-        selectedMove &&
-        selectedMove.pieceId === moveFromTile.pieceId &&
-        selectedMove.fromIndex === moveFromTile.fromIndex &&
-        selectedMove.toIndex === moveFromTile.toIndex
-      ) {
-        setSelectedMove(null);
-      } else {
-        setSelectedMove(moveFromTile);
+      if (isWebPlatform) {
+        clearInvalidPieceFeedback();
+        setBlockedPreview(null);
+        executeMove(moveFromTile);
+        return;
       }
+
+      if (selectedMove && areMovesEqual(selectedMove, moveFromTile)) {
+        clearInvalidPieceFeedback();
+        executeMove(moveFromTile);
+        return;
+      }
+
+      beginMoveSelection(moveFromTile);
       return;
     }
 
     if (selectedMove) {
       const selectedToTileMatch =
-        selectedMove.toIndex !== PATH_LENGTH && mapAssignedIndexToCoord(selectedMove.toIndex, r, c);
+        selectedMove.toIndex !== pathLength && mapAssignedIndexToCoord(selectedMove.toIndex, r, c);
 
       if (selectedToTileMatch) {
+        clearInvalidPieceFeedback();
+        setBlockedPreview(null);
         executeMove(selectedMove);
         return;
       }
     }
 
     const moveToTile = validMoves.find(
-      (move) => move.toIndex !== PATH_LENGTH && mapAssignedIndexToCoord(move.toIndex, r, c),
+      (move) => move.toIndex !== pathLength && mapAssignedIndexToCoord(move.toIndex, r, c),
     );
 
     if (moveToTile) {
+      clearInvalidPieceFeedback();
+      setBlockedPreview(null);
+      clearAutoCommitMoveTimer();
       executeMove(moveToTile);
       return;
     }
 
+    if (playerPiece && gameState.rollValue !== null) {
+      const attemptedToIndex = Math.min(playerPiece.position + gameState.rollValue, pathLength);
+
+      if (attemptedToIndex > playerPiece.position) {
+        clearAutoCommitMoveTimer();
+        setSelectedMove(null);
+        setHoveredMove(null);
+        triggerInvalidPieceFeedback(playerPiece.id);
+        setBlockedPreview({
+          color: playerPiece.color,
+          fromIndex: playerPiece.position,
+          pieceId: playerPiece.id,
+          toIndex: attemptedToIndex,
+          tone: 'blocked',
+        });
+        return;
+      }
+    }
+
+    clearAutoCommitMoveTimer();
     setSelectedMove(null);
-  };
+    setHoveredMove(null);
+    clearInvalidPieceFeedback();
+    setBlockedPreview(null);
+  }, [
+    notifyInteraction,
+    assignedPlayerColor,
+    isInteractiveTurn,
+    isWebPlatform,
+    gameState.phase,
+    getPieceAt,
+    mapAssignedIndexToCoord,
+    validMoves,
+    selectedMove,
+    clearInvalidPieceFeedback,
+    executeMove,
+    beginMoveSelection,
+    pathLength,
+    gameState.rollValue,
+    clearAutoCommitMoveTimer,
+    triggerInvalidPieceFeedback,
+  ]);
+
+  const handleTileHoverIn = React.useCallback((r: number, c: number) => {
+    const moveFromTile = validMoves.find(
+      (move) => move.fromIndex >= 0 && mapAssignedIndexToCoord(move.fromIndex, r, c),
+    );
+    if (!moveFromTile || !isInteractiveTurn || gameState.phase !== 'moving' || !!selectedMove) return;
+    setBlockedPreview(null);
+    setHoveredMove(moveFromTile);
+  }, [gameState.phase, isInteractiveTurn, mapAssignedIndexToCoord, selectedMove, validMoves]);
+
+  const handleTileHoverOut = React.useCallback((r: number, c: number) => {
+    setHoveredMove((current) => {
+      if (!current) return null;
+      if (current.fromIndex >= 0 && mapAssignedIndexToCoord(current.fromIndex, r, c)) {
+        return null;
+      }
+      return current;
+    });
+  }, [mapAssignedIndexToCoord]);
 
   const cueAnimatedStyle = useAnimatedStyle(() => ({
     opacity: 0.3 + cuePulse.value * 0.7,
@@ -973,34 +1619,158 @@ export const Board: React.FC<BoardProps> = ({
   const scoreCueAnimatedStyle = useAnimatedStyle(() => ({
     opacity: 0.48 + scoreCuePulse.value * 0.52,
     transform: [{ scale: 0.94 + scoreCuePulse.value * 0.12 }],
-    shadowOpacity: 0.28 + scoreCuePulse.value * 0.44,
   }));
 
   const previewPulseStyle = useAnimatedStyle(() => ({
     opacity: 0.28 + previewPulse.value * 0.64,
-    shadowOpacity: 0.26 + previewPulse.value * 0.5,
   }));
+
+  const movingPieceStyle = useAnimatedStyle(() => {
+    if (!animatedMove || animatedMove.points.length === 0) {
+      return {
+        opacity: 0,
+      };
+    }
+
+    const totalDistance = animatedMove.totalDistance;
+    const travel = Math.max(0, Math.min(totalDistance, movingPieceProgress.value));
+    let x = animatedMove.points[0].x;
+    let y = animatedMove.points[0].y;
+
+    for (let index = 1; index < animatedMove.points.length; index += 1) {
+      const segmentStartDistance = animatedMove.cumulativeDistances[index - 1] ?? 0;
+      const segmentEndDistance = animatedMove.cumulativeDistances[index] ?? totalDistance;
+
+      if (travel <= segmentEndDistance || index === animatedMove.points.length - 1) {
+        const startPoint = animatedMove.points[index - 1];
+        const endPoint = animatedMove.points[index];
+        const segmentDistance = Math.max(1, segmentEndDistance - segmentStartDistance);
+        const segmentProgress = Math.min(1, Math.max(0, (travel - segmentStartDistance) / segmentDistance));
+
+        x = startPoint.x + (endPoint.x - startPoint.x) * segmentProgress;
+        y = startPoint.y + (endPoint.y - startPoint.y) * segmentProgress;
+        break;
+      }
+    }
+
+    const liftDistance = Math.max(8, boardPiecePixelSize * 0.12);
+    const impactCompression = movingPieceImpact.value;
+    const landingCompression = movingPieceLanding.value;
+    let theatricalHopLift = 0;
+    let theatricalHopScale = 0;
+    let captureImpactLift = 0;
+
+    if (animatedMove.isScoringMove && totalDistance > 0) {
+      const terminalZoneStartIndex = Math.max(0, animatedMove.points.length - 3);
+      const terminalZoneStartDistance = animatedMove.cumulativeDistances[terminalZoneStartIndex] ?? 0;
+      const terminalZoneDistance = Math.max(1, totalDistance - terminalZoneStartDistance);
+      const terminalZoneProgress = Math.max(0, Math.min(1, (travel - terminalZoneStartDistance) / terminalZoneDistance));
+      const terminalZoneArc = Math.sin(terminalZoneProgress * Math.PI);
+
+      theatricalHopLift = terminalZoneArc * Math.max(12, boardPiecePixelSize * 0.22);
+      theatricalHopScale = terminalZoneArc * 0.05;
+    }
+
+    if (animatedMove.isCaptureMove && totalDistance > 0) {
+      const impactZoneStartIndex = Math.max(0, animatedMove.points.length - 2);
+      const impactZoneStartDistance = animatedMove.cumulativeDistances[impactZoneStartIndex] ?? 0;
+      const impactZoneDistance = Math.max(1, totalDistance - impactZoneStartDistance);
+      const impactZoneProgress = Math.max(0, Math.min(1, (travel - impactZoneStartDistance) / impactZoneDistance));
+      const impactArc = Math.sin(impactZoneProgress * Math.PI);
+
+      captureImpactLift = impactArc * Math.max(10, boardPiecePixelSize * 0.18);
+    }
+
+    return {
+      opacity: 1,
+      transform: [
+        { translateX: x - boardPiecePixelSize / 2 },
+        {
+          translateY:
+            y -
+            boardPiecePixelSize / 2 -
+            movingPieceLift.value * liftDistance -
+            theatricalHopLift +
+            impactCompression * Math.max(3, boardPiecePixelSize * 0.08) -
+            captureImpactLift +
+            landingCompression * Math.max(2, boardPiecePixelSize * 0.05),
+        },
+        {
+          scaleX:
+            1 +
+            movingPieceLift.value * 0.04 +
+            theatricalHopScale +
+            landingCompression * 0.12,
+        },
+        {
+          scaleY:
+            1 +
+            movingPieceLift.value * 0.04 +
+            theatricalHopScale * 0.5 -
+            landingCompression * 0.14,
+        },
+      ],
+    };
+  }, [
+    animatedMove,
+    boardPiecePixelSize,
+    movingPieceImpact,
+    movingPieceLanding,
+    movingPieceLift,
+    movingPieceProgress,
+  ]);
+
+  const capturedPieceStyle = useAnimatedStyle(() => {
+    if (!animatedMove || !animatedMove.isCaptureMove || !animatedMove.capturedPiece || animatedMove.points.length === 0) {
+      return {
+        opacity: 0,
+      };
+    }
+
+    const impactPoint = animatedMove.points[animatedMove.points.length - 1];
+    const crush = capturedPieceCrush.value;
+
+    return {
+      opacity: 1 - crush * 0.96,
+      transform: [
+        { translateX: impactPoint.x - boardPiecePixelSize / 2 },
+        { translateY: impactPoint.y - boardPiecePixelSize / 2 + crush * Math.max(4, boardPiecePixelSize * 0.16) },
+        { scaleX: 1 + crush * 0.3 },
+        { scaleY: 1 - crush * 0.76 },
+      ],
+    };
+  }, [animatedMove, boardPiecePixelSize, capturedPieceCrush]);
 
   const renderGrid = () => {
     const rows = [];
 
     for (let displayRow = 0; displayRow < displayRows; displayRow += 1) {
       const rowCells = [];
+      const rowHeight = boardLayout.rowHeights[displayRow] ?? boardLayout.cellSize;
+      const renderedTileHeight = getRenderedTileHeight(displayRow);
 
       for (let displayCol = 0; displayCol < displayCols; displayCol += 1) {
         const { row: r, col: c } = mapDisplayToLogicalCoord(displayRow, displayCol);
-        const isGap = (r === 0 || r === 2) && (c === 4 || c === 5);
+        const isGap = isGapCell(r, c);
         if (isGap) {
           rowCells.push(
             <View
               key={`gap-${displayRow}-${displayCol}`}
-              style={[styles.gapCell, { width: `${100 / displayCols}%`, padding: tileShellPadding }]}
+              style={[
+                styles.gapCell,
+                {
+                  width: boardLayout.cellSize,
+                  height: rowHeight,
+                  padding: tileShellPadding,
+                },
+              ]}
             />,
           );
           continue;
         }
 
         const piece = getPieceAt(r, c);
+        const visiblePiece = piece?.id === animatedMove?.pieceId ? undefined : piece;
         const moveFromTile = validMoves.find(
           (move) => move.fromIndex >= 0 && isMyTurn && mapAssignedIndexToCoord(move.fromIndex, r, c),
         );
@@ -1008,42 +1778,84 @@ export const Board: React.FC<BoardProps> = ({
         const isDestination =
           isMyTurn &&
           validMoves.some(
-            (move) => move.toIndex !== PATH_LENGTH && mapAssignedIndexToCoord(move.toIndex, r, c),
+            (move) => move.toIndex !== pathLength && mapAssignedIndexToCoord(move.toIndex, r, c),
           );
 
-        const isSelectedDestination =
-          !!selectedMove &&
-          selectedMove.toIndex !== PATH_LENGTH &&
-          mapAssignedIndexToCoord(selectedMove.toIndex, r, c);
+        const isPreviewDestination =
+          !!previewState &&
+          previewState.toIndex !== pathLength &&
+          mapAssignedIndexToCoord(previewState.toIndex, r, c);
 
         const isSelectedPiece =
           !!selectedMove && selectedMove.fromIndex >= 0 && mapAssignedIndexToCoord(selectedMove.fromIndex, r, c);
+        const isHintedPiece =
+          !!hintedMove && hintedMove.fromIndex >= 0 && mapAssignedIndexToCoord(hintedMove.fromIndex, r, c);
+        const isExternallyHighlightedPiece =
+          !!highlightedPieceId &&
+          highlightedPieceColor === piece?.color &&
+          highlightedPieceId === piece?.id;
+        const isFocusedPiece = isSelectedPiece || isHintedPiece;
+        const isOwnTurnPiece = !!piece && piece.color === assignedPlayerColor;
+        const pieceOpacity = fogOfWarEnabled && !!piece && assignedPlayerColor !== null && piece.color !== assignedPlayerColor
+          ? 0.38
+          : 1;
 
-        const isValidTarget = isSelectedDestination || isDestination;
-        const isInteractable = isInteractiveTurn && (isValidTarget || !!moveFromTile || isSelectedPiece);
+        const isValidTarget = previewTone === 'valid' && isPreviewDestination;
+        const isInteractable = isInteractiveTurn && (isDestination || !!moveFromTile || isFocusedPiece || isOwnTurnPiece);
+        const pieceLandingOffset = getBoardTileLandingOffset({
+          cellHeight: renderedTileHeight,
+          cellSize: renderedTileSize,
+          col: c,
+          orientation,
+          row: r,
+        });
 
         rowCells.push(
           <View
             key={`cell-${displayRow}-${displayCol}`}
-            style={[styles.cellShell, { width: `${100 / displayCols}%`, padding: tileShellPadding }]}
+            style={[
+              styles.cellShell,
+              {
+                width: boardLayout.cellSize,
+                height: rowHeight,
+                padding: tileShellPadding,
+              },
+            ]}
           >
             <Tile
               row={r}
               col={c}
               cellSize={renderedTileSize}
-              piece={piece}
+              cellHeight={renderedTileHeight}
+              piecePixelSize={boardPiecePixelSize}
+              pieceOffsetX={pieceLandingOffset.x}
+              pieceOffsetY={pieceLandingOffset.y}
+              pieceArtScale={boardPieceArtScale}
+              pieceArtOffsetY={boardPieceArtOffsetY}
+              piece={visiblePiece}
+              pieceHighlight={isExternallyHighlightedPiece}
+              pieceHighlightTone="deepBlue"
+              pieceInvalidSelectionToken={
+                visiblePiece && invalidPieceFeedback.pieceId === visiblePiece.id
+                  ? invalidPieceFeedback.token
+                  : 0
+              }
+              pieceOpacity={pieceOpacity}
               isValidTarget={isValidTarget}
-              isSelectedPiece={isSelectedPiece}
+              isSelectedPiece={isFocusedPiece}
               isInteractive={isInteractable}
               highlightMode={highlightMode}
-              onPress={() => handleTilePress(r, c)}
+              skin="transparent"
+              onPress={handleTilePress}
+              onHoverIn={handleTileHoverIn}
+              onHoverOut={handleTileHoverOut}
             />
           </View>,
         );
       }
 
       rows.push(
-        <View key={`row-${displayRow}`} style={styles.row}>
+        <View key={`row-${displayRow}`} style={[styles.row, { height: rowHeight }]}>
           {rowCells}
         </View>,
       );
@@ -1055,62 +1867,113 @@ export const Board: React.FC<BoardProps> = ({
   const spawnCueSelected =
     !!spawnMove &&
     !!selectedMove &&
-    spawnMove.pieceId === selectedMove.pieceId &&
-    spawnMove.fromIndex === selectedMove.fromIndex &&
-    spawnMove.toIndex === selectedMove.toIndex;
-  const scoreCueSelected = !!selectedMove && selectedMove.toIndex === PATH_LENGTH;
+    areMovesEqual(spawnMove, selectedMove);
+  const spawnCueHinted = !!spawnMove && areMovesEqual(spawnMove, hintedMove);
+  const spawnCueActive = spawnCueSelected || spawnCueHinted;
+  const scoreCueSelected = !!selectedMove && selectedMove.toIndex === pathLength;
+
+  const handleBoardImageLayout = (event: LayoutChangeEvent) => {
+    if (!onBoardImageLayout) return;
+
+    const { x, y, width, height } = event.nativeEvent.layout;
+    onBoardImageLayout({ x, y, width, height });
+  };
 
   return (
     <View
-      style={[styles.frame, { width: boardWidth, height: frameHeight }]}
+      style={[
+        styles.frame,
+        {
+          width: boardLayout.frameWidth,
+          height: boardLayout.frameHeight,
+          backgroundColor: board.backgroundColor,
+        },
+      ]}
     >
-      <View pointerEvents="none" style={styles.boardFrameLayer}>
-        <BoardSkinLayer
-          mode="frame"
-          width={boardWidth}
-          height={frameHeight}
-          cells={boardSkinCells}
-          cellSize={cellSize}
-          tileShellPadding={tileShellPadding}
-          frameBand={frameBand}
+      <View pointerEvents="none" style={styles.boardArtLayer}>
+        <Image
+          source={resolvedBoardImageSource}
+          onLayout={handleBoardImageLayout}
+          resizeMode="stretch"
+          style={[
+            styles.boardArtImage,
+            {
+              width: boardArtLayout.width,
+              height: boardArtLayout.height,
+              left: boardArtLayout.left,
+              top: boardArtLayout.top,
+              transform: boardArtLayout.rotate ? [{ rotate: boardArtLayout.rotate }] : undefined,
+            },
+          ]}
         />
       </View>
-      <View pointerEvents="none" style={styles.boardStoneBaseLayer}>
-        <BoardSkinLayer
-          mode="stone"
-          width={boardWidth}
-          height={frameHeight}
-          cells={boardSkinCells}
-          cellSize={cellSize}
-          tileShellPadding={tileShellPadding}
-          frameBand={frameBand}
-        />
-      </View>
-      <View pointerEvents="none" style={styles.boardGridLayer}>
-        <BoardSkinLayer
-          mode="grid"
-          width={boardWidth}
-          height={frameHeight}
-          cells={boardSkinCells}
-          cellSize={cellSize}
-          tileShellPadding={tileShellPadding}
-          frameBand={frameBand}
-        />
-      </View>
+
+      {SHOW_BOARD_ALIGNMENT_DEBUG && (
+        <View pointerEvents="none" style={styles.boardDebugOverlay}>
+          <View
+            style={[
+              styles.debugFrameBounds,
+              { width: boardLayout.frameWidth, height: boardLayout.frameHeight },
+            ]}
+          />
+          <View
+            style={[
+              styles.debugGridBounds,
+              {
+                left: boardLayout.innerGridLeft,
+                top: boardLayout.innerGridTop,
+                width: boardLayout.gridWidth,
+                height: boardLayout.gridHeight,
+              },
+            ]}
+          />
+          {debugPlayableCells.map((cell) => (
+            <React.Fragment key={`debug-cell-${cell.key}`}>
+              <View
+                style={[
+                  styles.debugCellBounds,
+                  {
+                    left: cell.left,
+                    top: cell.top,
+                    width: boardLayout.cellSize,
+                    height: cell.height,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.debugCellCenter,
+                  {
+                    left: cell.centerX - 2,
+                    top: cell.centerY - 2,
+                  },
+                ]}
+              />
+            </React.Fragment>
+          ))}
+        </View>
+      )}
 
       <View style={styles.innerFrame}>
         <View style={styles.tileLayer}>
-          <View style={styles.gridWrap}>{renderGrid()}</View>
+          <View style={[styles.gridWrap, { width: boardLayout.gridWidth, height: boardLayout.gridHeight }]}>
+            {renderGrid()}
+          </View>
         </View>
       </View>
 
-      {previewSegments.length > 0 && (
-        <View pointerEvents="none" style={styles.previewLayer}>
+      {!freezeMotion && (previewSegments.length > 0 || previewDestinationPoint) && (
+        <View
+          pointerEvents="none"
+          style={styles.previewLayer}
+          testID={previewTone === 'blocked' ? 'board-preview-blocked' : 'board-preview-valid'}
+        >
           {previewSegments.map((segment, index) => (
             <Animated.View
               key={`segment-${index}`}
               style={[
                 styles.previewSegment,
+                previewTone === 'blocked' ? styles.previewSegmentBlocked : styles.previewSegmentValid,
                 {
                   left: segment.x - segment.width / 2,
                   top: segment.y - 3,
@@ -1121,21 +1984,71 @@ export const Board: React.FC<BoardProps> = ({
               ]}
             />
           ))}
-          {previewPoints.map((point, index) => (
+          {previewDestinationPoint ? (
             <Animated.View
-              key={`point-${index}`}
+              key="destination-point"
               style={[
                 styles.previewPoint,
+                previewTone === 'blocked' ? styles.previewPointBlocked : styles.previewPointValid,
                 {
-                  left: point.x - 7,
-                  top: point.y - 7,
+                  left: previewDestinationPoint.x - 7,
+                  top: previewDestinationPoint.y - 7,
                 },
                 previewPulseStyle,
               ]}
             />
-          ))}
+          ) : null}
         </View>
       )}
+
+      {!freezeMotion && previewDestinationPoint && validPreview && isMoveValid(validPreview) ? (
+        <Pressable
+          onPress={handlePreviewDestinationPress}
+          testID="board-preview-destination"
+          style={[
+            styles.previewDestinationTouchable,
+            {
+              left: previewDestinationPoint.x - Math.max(15, Math.round(boardPiecePixelSize * 0.42)),
+              top: previewDestinationPoint.y - Math.max(15, Math.round(boardPiecePixelSize * 0.42)),
+              width: Math.max(30, Math.round(boardPiecePixelSize * 0.84)),
+              height: Math.max(30, Math.round(boardPiecePixelSize * 0.84)),
+              borderRadius: Math.max(15, Math.round(boardPiecePixelSize * 0.42)),
+            },
+          ]}
+        />
+      ) : null}
+
+      {!freezeMotion && animatedMove ? (
+        <View pointerEvents="none" style={styles.movingPieceLayer}>
+          {animatedMove.isCaptureMove && animatedMove.capturedPiece ? (
+            <Animated.View testID="board-captured-piece" style={[styles.capturedPiece, capturedPieceStyle]}>
+              <Piece
+                color={animatedMove.capturedPiece.color}
+                cosmeticPlayerColor={cosmeticPlayerColor}
+                pixelSize={boardPiecePixelSize}
+                artScale={boardPieceArtScale}
+                artOffsetY={boardPieceArtOffsetY}
+                state="idle"
+              />
+            </Animated.View>
+          ) : null}
+          <Animated.View testID="board-moving-piece" style={[styles.movingPiece, movingPieceStyle]}>
+            <Piece
+              color={animatedMove.color}
+              cosmeticPlayerColor={cosmeticPlayerColor}
+              pixelSize={boardPiecePixelSize}
+              artScale={boardPieceArtScale}
+              artOffsetY={boardPieceArtOffsetY}
+              highlight={
+                highlightedPieceId === animatedMove.pieceId &&
+                highlightedPieceColor === animatedMove.color
+              }
+              highlightTone="deepBlue"
+              state="idle"
+            />
+          </Animated.View>
+        </View>
+      ) : null}
 
       {isInteractiveTurn && hasScoringMove && scoreCueAnchor && (
         <Pressable
@@ -1175,44 +2088,44 @@ export const Board: React.FC<BoardProps> = ({
         </Pressable>
       )}
 
-      {spawnCueAnchor && (
+      {!freezeMotion && spawnCueAnchor && (
         <Pressable
           onPress={handleSpawnCuePress}
+          onHoverIn={handleSpawnCueHoverIn}
+          onHoverOut={handleSpawnCueHoverOut}
           disabled={!isInteractiveTurn}
           style={[
             styles.spawnCueTouchable,
             {
-              left: spawnCueAnchor.x - CUE_SIZE / 2,
-              top: spawnCueAnchor.y - CUE_SIZE / 2,
+              left: spawnCueAnchor.x - spawnCueSize / 2,
+              top: spawnCueAnchor.y - spawnCueSize / 2,
+              width: spawnCueSize,
+              height: spawnCueSize,
+              borderRadius: spawnCueSize / 2,
             },
           ]}
         >
           <Animated.View
             style={[
               styles.spawnCue,
-              spawnCueSelected && styles.spawnCueSelected,
+              spawnCueActive && styles.spawnCueSelected,
               !isInteractiveTurn && styles.spawnCueReadonly,
+              { borderRadius: spawnCueSize / 2 },
               cueAnimatedStyle,
             ]}
           >
-            <View style={styles.spawnCueInner}>
-              <Piece
-                color={spawnCueColor}
-                size="sm"
-                variant={spawnCueColor}
-                highlight={spawnCueSelected}
-                state={spawnCueSelected ? 'active' : 'idle'}
-              />
-            </View>
+            <Piece
+              color={spawnCueColor}
+              cosmeticPlayerColor={cosmeticPlayerColor}
+              pixelSize={boardPiecePixelSize}
+              artScale={boardPieceArtScale}
+              artOffsetY={boardPieceArtOffsetY}
+              variant={spawnCueColor}
+              highlight={spawnCueActive}
+              state={spawnCueActive ? 'active' : 'idle'}
+            />
           </Animated.View>
         </Pressable>
-      )}
-
-      {showRailHints && (
-        <View pointerEvents="none" style={isVertical ? styles.hintColumn : styles.hintRow}>
-          <Text style={styles.hintText}>START</Text>
-          <Text style={styles.hintText}>FINISH</Text>
-        </View>
       )}
 
     </View>
@@ -1228,11 +2141,42 @@ const styles = StyleSheet.create({
     borderWidth: 0,
     borderColor: 'transparent',
     overflow: 'visible',
-    shadowColor: '#120A05',
-    shadowOpacity: 0.18,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 4,
+  },
+  boardArtLayer: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: urTheme.radii.lg + 6,
+    // Allow decorative border bleed for wider board templates (e.g. Greece variants).
+    overflow: 'visible',
+  },
+  boardArtImage: {
+    position: 'absolute',
+  },
+  boardDebugOverlay: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  debugFrameBounds: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 82, 82, 0.9)',
+  },
+  debugGridBounds: {
+    position: 'absolute',
+    borderWidth: 1,
+    borderColor: 'rgba(78, 255, 180, 0.95)',
+  },
+  debugCellBounds: {
+    position: 'absolute',
+    borderWidth: 1,
+    borderColor: 'rgba(103, 177, 255, 0.78)',
+  },
+  debugCellCenter: {
+    position: 'absolute',
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 243, 167, 0.96)',
   },
   boardFrameLayer: {
     ...StyleSheet.absoluteFillObject,
@@ -1305,11 +2249,9 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   cellShell: {
-    aspectRatio: 1,
     padding: 0,
   },
   gapCell: {
-    aspectRatio: 1,
     padding: 0,
     backgroundColor: 'transparent',
     borderRadius: 0,
@@ -1322,28 +2264,68 @@ const styles = StyleSheet.create({
     position: 'absolute',
     height: 6,
     borderRadius: urTheme.radii.pill,
+  },
+  previewSegmentValid: {
     backgroundColor: 'rgba(111, 184, 255, 0.95)',
-    shadowColor: urTheme.colors.glow,
-    shadowRadius: 7,
-    elevation: 6,
+    ...boxShadow({
+      color: urTheme.colors.glow,
+      opacity: 0.36,
+      blurRadius: 7,
+      elevation: 6,
+    }),
+  },
+  previewSegmentBlocked: {
+    backgroundColor: 'rgba(214, 70, 58, 0.96)',
+    ...boxShadow({
+      color: '#D6463A',
+      opacity: 0.34,
+      blurRadius: 7,
+      elevation: 6,
+    }),
   },
   previewPoint: {
     position: 'absolute',
     width: 14,
     height: 14,
     borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(241, 230, 208, 0.92)',
     borderWidth: 1,
+  },
+  previewPointValid: {
+    backgroundColor: 'rgba(241, 230, 208, 0.92)',
     borderColor: 'rgba(63, 40, 18, 0.48)',
-    shadowColor: urTheme.colors.glow,
-    shadowRadius: 8,
-    elevation: 6,
+    ...boxShadow({
+      color: urTheme.colors.glow,
+      opacity: 0.4,
+      blurRadius: 8,
+      elevation: 6,
+    }),
+  },
+  previewPointBlocked: {
+    backgroundColor: 'rgba(255, 232, 226, 0.96)',
+    borderColor: 'rgba(134, 34, 28, 0.72)',
+    ...boxShadow({
+      color: '#D6463A',
+      opacity: 0.42,
+      blurRadius: 8,
+      elevation: 6,
+    }),
+  },
+  previewDestinationTouchable: {
+    position: 'absolute',
+    zIndex: 6,
+  },
+  movingPieceLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 7,
+  },
+  movingPiece: {
+    position: 'absolute',
+  },
+  capturedPiece: {
+    position: 'absolute',
   },
   spawnCueTouchable: {
     position: 'absolute',
-    width: CUE_SIZE,
-    height: CUE_SIZE,
-    borderRadius: urTheme.radii.pill,
   },
   scoreCueTouchable: {
     position: 'absolute',
@@ -1355,13 +2337,21 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(4, 40, 18, 0.88)',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#38EF78',
-    shadowRadius: 10,
-    elevation: 8,
+    ...boxShadow({
+      color: '#38EF78',
+      opacity: 0.42,
+      blurRadius: 10,
+      elevation: 8,
+    }),
   },
   scoreCueSelected: {
     borderColor: 'rgba(220, 255, 228, 0.98)',
-    shadowColor: '#A8FFC4',
+    ...boxShadow({
+      color: '#A8FFC4',
+      opacity: 0.5,
+      blurRadius: 10,
+      elevation: 8,
+    }),
   },
   scoreCueInner: {
     alignItems: 'center',
@@ -1378,55 +2368,24 @@ const styles = StyleSheet.create({
   },
   spawnCue: {
     flex: 1,
-    borderRadius: urTheme.radii.pill,
-    borderWidth: 1.5,
-    borderColor: 'rgba(111, 184, 255, 0.84)',
-    backgroundColor: 'rgba(11, 24, 37, 0.78)',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: urTheme.colors.glow,
-    shadowOpacity: 0.45,
-    shadowRadius: 8,
-    elevation: 7,
+    ...boxShadow({
+      color: urTheme.colors.glow,
+      opacity: 0.22,
+      blurRadius: 8,
+      elevation: 7,
+    }),
   },
   spawnCueReadonly: {
-    borderColor: 'rgba(206, 172, 112, 0.58)',
-    backgroundColor: 'rgba(40, 31, 19, 0.76)',
+    opacity: 0.8,
   },
   spawnCueSelected: {
-    borderColor: 'rgba(245, 214, 149, 0.95)',
-    shadowColor: '#F5D695',
-  },
-  spawnCueInner: {
-    width: 42,
-    height: 42,
-    borderRadius: urTheme.radii.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(15, 27, 39, 0.5)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 229, 183, 0.28)',
-  },
-  hintRow: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
-    bottom: 8,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  hintColumn: {
-    position: 'absolute',
-    top: 14,
-    bottom: 14,
-    right: 8,
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  hintText: {
-    color: 'rgba(248, 229, 198, 0.85)',
-    fontSize: 10,
-    letterSpacing: 1,
-    fontWeight: '700',
+    ...boxShadow({
+      color: '#F5D695',
+      opacity: 0.34,
+      blurRadius: 8,
+      elevation: 7,
+    }),
   },
 });

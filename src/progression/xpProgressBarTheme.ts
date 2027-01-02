@@ -1,0 +1,1 @@
+export const XP_PROGRESS_FILL_COLOR = '#FA6806';
