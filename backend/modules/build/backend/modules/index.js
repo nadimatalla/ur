@@ -801,7 +801,7 @@ var getValidMoves = (state, roll) => {
     if (myPieceAtTarget) continue;
     const targetCoord = getPathCoord(state.matchConfig.pathVariant, player.color, targetIndex);
     if (!targetCoord) continue;
-    const isShared = isWarZone(targetCoord.row, targetCoord.col);
+    const isShared2 = isWarZone(targetCoord.row, targetCoord.col);
     const opponentPiece = opponent.pieces.find((p) => {
       if (p.isFinished || p.position === -1) return false;
       const opCoord = getPathCoord(state.matchConfig.pathVariant, opponent.color, p.position);
@@ -809,7 +809,7 @@ var getValidMoves = (state, roll) => {
       return opCoord.row === targetCoord.row && opCoord.col === targetCoord.col;
     });
     if (opponentPiece) {
-      if (isShared && isProtectedFromCapture(state.matchConfig, targetCoord)) {
+      if (isShared2 && isProtectedFromCapture(state.matchConfig, targetCoord)) {
         continue;
       }
     }
@@ -887,6 +887,135 @@ var BOT_DIFFICULTIES = ["easy", "medium", "hard", "perfect"];
 var DEFAULT_BOT_DIFFICULTY = "easy";
 var isBotDifficulty = (value) => BOT_DIFFICULTIES.includes(value);
 
+// logic/bot/position.ts
+var PIECES_PER_SIDE = 7;
+var ROLL_CHANCES = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16];
+var FIRST_SHARED = 4;
+var LAST_SHARED = 11;
+var SAFE_SHARED_ROSETTE = 7;
+var ROSETTE_BITS = 1 << 3 | 1 << SAFE_SHARED_ROSETTE | 1 << 13;
+var isShared = (square) => square >= FIRST_SHARED && square <= LAST_SHARED;
+var countPieces = (board) => {
+  let count = 0;
+  for (let rest = board; rest !== 0; rest &= rest - 1) count += 1;
+  return count;
+};
+var hasWon = (side) => side.reserve === 0 && side.board === 0;
+var finishedCount = (side) => PIECES_PER_SIDE - side.reserve - countPieces(side.board);
+var legalOrigins = (me, opponent, roll) => {
+  const origins = [];
+  if (roll === 0) return origins;
+  for (let from = me.reserve > 0 ? -1 : 0; from < PATH_LENGTH; from += 1) {
+    if (from >= 0 && !(me.board & 1 << from)) continue;
+    const to = from + roll;
+    if (to > PATH_LENGTH) break;
+    if (to < PATH_LENGTH) {
+      if (me.board & 1 << to) continue;
+      if (to === SAFE_SHARED_ROSETTE && opponent.board & 1 << to) continue;
+    }
+    origins.push(from);
+  }
+  return origins;
+};
+var play = (me, opponent, from, roll) => {
+  const to = from + roll;
+  const next = from === -1 ? { board: me.board, reserve: me.reserve - 1 } : { board: me.board & ~(1 << from), reserve: me.reserve };
+  if (to === PATH_LENGTH) return { me: next, opponent, rollsAgain: false };
+  const bit = 1 << to;
+  next.board |= bit;
+  const captures = isShared(to) && (opponent.board & bit) !== 0;
+  return {
+    me: next,
+    opponent: captures ? { board: opponent.board & ~bit, reserve: opponent.reserve + 1 } : opponent,
+    rollsAgain: (ROSETTE_BITS & bit) !== 0
+  };
+};
+var toSide = (state, color) => {
+  const side = { board: 0, reserve: 0 };
+  for (const piece of state[color].pieces) {
+    if (piece.isFinished) continue;
+    if (piece.position === -1) side.reserve += 1;
+    else side.board |= 1 << piece.position;
+  }
+  return side;
+};
+
+// logic/bot/evaluate.ts
+var MINE = [-0.27, -0.19, -0.17, -0.14, -0.17, -0.12, -0.09, -0.05, 0.11, 0.03, 0.08, 0.14, 0.19, 0.27, 0.2, 0.3];
+var THEIRS = [0.28, 0.2, 0.17, 0.14, 0.17, 0.15, 0.13, 0.09, -0.16, -0.01, -0.04, -0.1, -0.16, -0.26, -0.19, -0.29];
+var ROLLS_NEXT = 0.02;
+var FINISHED = PATH_LENGTH + 1;
+var total = (side, weights) => {
+  let sum = side.reserve * weights[0] + finishedCount(side) * weights[FINISHED];
+  for (let square = 0; square < PATH_LENGTH; square += 1) {
+    if (side.board & 1 << square) sum += weights[square + 1];
+  }
+  return sum;
+};
+var evaluate = (me, opponent) => 1 / (1 + Math.exp(-(ROLLS_NEXT + total(me, MINE) + total(opponent, THEIRS))));
+
+// logic/bot/standardBot.ts
+var usesStandardRules = (config) => {
+  var _a;
+  return config.rulesVariant === "standard" && config.pathVariant === "default" && ((_a = config.throwProfile) != null ? _a : "standard") === "standard" && config.rosetteSafetyMode === "standard" && config.exitStyle === "standard" && config.eliminationMode === "return_to_start" && config.bonusTurnOnRosette !== false && config.bonusTurnOnCapture !== true && config.pieceCountPerSide <= 7;
+};
+var SETTINGS = {
+  easy: { lookAhead: 0, slipRate: 0.6 },
+  medium: { lookAhead: 0, slipRate: 0.2 },
+  hard: { lookAhead: 2, slipRate: 0 },
+  // The real perfect moves come from the server (services/perfectBot.ts). This stands in without it.
+  perfect: { lookAhead: 2, slipRate: 0 }
+};
+var winChance = (me, opponent, depth) => {
+  if (depth === 0) return evaluate(me, opponent);
+  let chance = 0;
+  let passed = null;
+  for (let roll = 0; roll < ROLL_CHANCES.length; roll += 1) {
+    const origins = legalOrigins(me, opponent, roll);
+    let best = 0;
+    if (origins.length === 0) {
+      passed != null ? passed : passed = 1 - winChance(opponent, me, depth - 1);
+      best = passed;
+    }
+    for (const from of origins) {
+      best = Math.max(best, winChanceAfter(me, opponent, from, roll, depth - 1));
+    }
+    chance += ROLL_CHANCES[roll] * best;
+  }
+  return chance;
+};
+var winChanceAfter = (me, opponent, from, roll, depth) => {
+  const next = play(me, opponent, from, roll);
+  if (hasWon(next.me)) return 1;
+  return next.rollsAgain ? winChance(next.me, next.opponent, depth) : 1 - winChance(next.opponent, next.me, depth);
+};
+var chooseOrigin = (me, opponent, roll, level, random = Math.random) => {
+  const origins = legalOrigins(me, opponent, roll);
+  if (origins.length === 0) return null;
+  if (origins.length === 1) return origins[0];
+  const { lookAhead, slipRate } = SETTINGS[level];
+  if (random() < slipRate) return origins[Math.floor(random() * origins.length)];
+  let best = origins[0];
+  let bestChance = -1;
+  for (const from of origins) {
+    const chance = winChanceAfter(me, opponent, from, roll, lookAhead);
+    if (chance > bestChance) {
+      best = from;
+      bestChance = chance;
+    }
+  }
+  return best;
+};
+var toMove = (state, roll, from) => {
+  var _a;
+  return (_a = getValidMoves(state, roll).find((move) => move.fromIndex === from)) != null ? _a : null;
+};
+var getStandardBotMove = (state, roll, level) => {
+  const opponentColor = state.currentTurn === "light" ? "dark" : "light";
+  const from = chooseOrigin(toSide(state, state.currentTurn), toSide(state, opponentColor), roll, level);
+  return from === null ? null : toMove(state, roll, from);
+};
+
 // logic/bot/bot.ts
 var EPSILON = 1e-6;
 var otherColor = (color) => color === "light" ? "dark" : "light";
@@ -915,7 +1044,7 @@ var getPieceProgress = (position, pathLength) => {
   }
   return position + 1;
 };
-var getProgressScore = (player, pathLength) => player.pieces.reduce((total, piece) => total + getPieceProgress(piece.position, pathLength), 0);
+var getProgressScore = (player, pathLength) => player.pieces.reduce((total2, piece) => total2 + getPieceProgress(piece.position, pathLength), 0);
 var countReservePieces = (player) => player.pieces.filter((piece) => piece.position === -1 && !piece.isFinished).length;
 var getStatePathVariant = (state) => state.matchConfig.pathVariant;
 var getPieceCoord = (state, color, position) => getPathCoord(getStatePathVariant(state), color, position);
@@ -1097,9 +1226,9 @@ var evaluateSearch = (state, depth, context) => {
       }
     }
   } else {
-    value = getRollOutcomes(state).reduce((total, outcome) => {
+    value = getRollOutcomes(state).reduce((total2, outcome) => {
       const nextState = simulateRollState(state, outcome.rawThrowFace);
-      return total + outcome.probability * evaluateSearch(nextState, depth - 1, context);
+      return total2 + outcome.probability * evaluateSearch(nextState, depth - 1, context);
     }, 0);
   }
   context.cache.set(cacheKey, value);
@@ -1151,6 +1280,7 @@ var pickSearchMove = (state, moves, difficulty) => {
   return bestMove;
 };
 var getBotMove = (state, roll, difficulty = DEFAULT_BOT_DIFFICULTY) => {
+  if (usesStandardRules(state.matchConfig)) return getStandardBotMove(state, roll, difficulty);
   const searchState = stripHistory(state);
   const moves = getValidMoves(searchState, roll);
   if (moves.length === 0) return null;
@@ -2337,13 +2467,13 @@ var ensureUsernameProfile = (nk, userId) => {
   return readUsernameProfile(nk, userId);
 };
 var createDeterministicNumber = (input, digits = 3) => {
-  let total = 0;
+  let total2 = 0;
   for (let index = 0; index < input.length; index += 1) {
-    total = (total * 33 + input.charCodeAt(index)) % 1e5;
+    total2 = (total2 * 33 + input.charCodeAt(index)) % 1e5;
   }
   const lowerBound = Math.pow(10, Math.max(1, digits) - 1);
   const range = Math.pow(10, Math.max(1, digits)) - lowerBound;
-  const value = lowerBound + (range > 0 ? total % range : total % 10);
+  const value = lowerBound + (range > 0 ? total2 % range : total2 % 10);
   return String(value);
 };
 var appendNumericSuffix = (base, suffix) => {
@@ -3827,7 +3957,7 @@ var getPieceProgressScore = (position, pathLength) => {
   }
   return position + 1;
 };
-var calculateBoardProgressScore = (player, pathLength) => player.pieces.reduce((total, piece) => total + getPieceProgressScore(piece.position, pathLength), 0);
+var calculateBoardProgressScore = (player, pathLength) => player.pieces.reduce((total2, piece) => total2 + getPieceProgressScore(piece.position, pathLength), 0);
 var getPositionLeadRelation = (state, playerColor) => {
   const opponentColor = playerColor === "light" ? "dark" : "light";
   const pathLength = getPathLength(state.matchConfig.pathVariant);
@@ -4149,7 +4279,7 @@ var normalizeChallengeProgressSnapshot = (rawValue, totalXp, fallbackUpdatedAt =
     )
   });
   normalized.totalCompleted = Object.values(normalized.challenges).filter((challenge) => challenge.completed).length;
-  normalized.totalRewardedXp = Object.values(normalized.challenges).filter((challenge) => challenge.completed).reduce((total, challenge) => total + challenge.rewardXp, 0);
+  normalized.totalRewardedXp = Object.values(normalized.challenges).filter((challenge) => challenge.completed).reduce((total2, challenge) => total2 + challenge.rewardXp, 0);
   return decorateChallengeProgressSnapshot(normalized, totalXp);
 };
 var challengeProgressNeedsRepair = (rawValue, normalized) => {
@@ -4885,7 +5015,7 @@ var processCompletedMatch = (nk, logger, summary) => {
       });
     }
     nextProgress.totalCompleted = Object.values(nextProgress.challenges).filter((challenge) => challenge.completed).length;
-    nextProgress.totalRewardedXp = Object.values(nextProgress.challenges).filter((challenge) => challenge.completed).reduce((total, challenge) => total + challenge.rewardXp, 0);
+    nextProgress.totalRewardedXp = Object.values(nextProgress.challenges).filter((challenge) => challenge.completed).reduce((total2, challenge) => total2 + challenge.rewardXp, 0);
     nextProgress = decorateChallengeProgressSnapshot(nextProgress, projectedTotalXp);
     const nextTotalXp = projectedTotalXp;
     const nextProfile = {
@@ -5555,7 +5685,7 @@ var weightedPick = (candidates, previousRotations) => {
   if (candidates.length === 0) {
     return null;
   }
-  const totalWeight = candidates.reduce((total, definition) => total + getEffectiveWeight(definition, previousRotations), 0);
+  const totalWeight = candidates.reduce((total2, definition) => total2 + getEffectiveWeight(definition, previousRotations), 0);
   if (totalWeight <= 0) {
     return (_a = candidates[Math.floor(Math.random() * candidates.length)]) != null ? _a : null;
   }
@@ -6283,8 +6413,6 @@ var listTournamentAuditEntries = (nk, request = {}) => {
 var ADMIN_COLLECTION = "admins";
 var ADMIN_ROLE_KEY = "role";
 var RPC_ADMIN_WHOAMI = "rpc_admin_whoami";
-var TEST_ADMIN_USERNAME = "admin";
-var TEST_ADMIN_ROLE = "admin";
 var ADMIN_ROLE_RANK = {
   viewer: 1,
   operator: 2,
@@ -6347,9 +6475,8 @@ var hasRequiredRole = (actualRole, requiredRole) => {
   return ADMIN_ROLE_RANK[actualRole] >= ADMIN_ROLE_RANK[requiredRole];
 };
 var assertAdmin = (ctx, requiredRole, nk) => {
-  var _a;
   const userId = getContextUserId(ctx);
-  const actualRole = (_a = fetchAdminRole(nk, userId)) != null ? _a : maybeBootstrapTestAdminRole(nk, userId);
+  const actualRole = fetchAdminRole(nk, userId);
   if (!hasRequiredRole(actualRole, requiredRole)) {
     throw new Error(`Unauthorized: ${requiredRole} role required.`);
   }
@@ -6390,23 +6517,6 @@ var resolveAdminProfile = (nk, userId) => {
       email: null
     };
   }
-};
-var maybeBootstrapTestAdminRole = (nk, userId) => {
-  const profile = resolveAdminProfile(nk, userId);
-  if (profile.username !== TEST_ADMIN_USERNAME) {
-    return null;
-  }
-  nk.storageWrite([
-    {
-      collection: ADMIN_COLLECTION,
-      key: ADMIN_ROLE_KEY,
-      userId,
-      value: { role: TEST_ADMIN_ROLE },
-      permissionRead: STORAGE_PERMISSION_NONE2,
-      permissionWrite: STORAGE_PERMISSION_NONE2
-    }
-  ]);
-  return TEST_ADMIN_ROLE;
 };
 var rpcAdminWhoAmI = (ctx, logger, nk, payload) => {
   return runAuditedAdminRpc(
@@ -7586,6 +7696,9 @@ var normalizeDraft = (value) => {
   const fogOfWar = readBooleanField5(source, ["fogOfWar", "fog_of_war"]);
   const boardAssetKey = readStringField11(source, ["boardAssetKey", "board_asset_key"]);
   const isActive = readBooleanField5(source, ["isActive", "is_active"]);
+  if (!id || !name || !description || !baseRulesetPreset || !isLegacyGameModeBaseRulesetPreset(baseRulesetPreset) && !(baseRulesetPreset in GAME_MODE_PRESET_BY_ID) || typeof pieceCountPerSide !== "number" || !Number.isInteger(pieceCountPerSide) || pieceCountPerSide <= 0 || !rulesVariant || !rosetteSafetyMode || !exitStyle || !eliminationMode || typeof fogOfWar !== "boolean" || !boardAssetKey || !isValidBoardAssetKey(boardAssetKey) || typeof isActive !== "boolean" || isMatchModeId(id)) {
+    throw new Error("INVALID_PAYLOAD");
+  }
   const draftCandidate = {
     id,
     name,
@@ -7599,9 +7712,6 @@ var normalizeDraft = (value) => {
     fogOfWar,
     boardAssetKey
   };
-  if (!id || !name || !description || !baseRulesetPreset || !isLegacyGameModeBaseRulesetPreset(baseRulesetPreset) && !(baseRulesetPreset in GAME_MODE_PRESET_BY_ID) || typeof pieceCountPerSide !== "number" || !Number.isInteger(pieceCountPerSide) || pieceCountPerSide <= 0 || !rulesVariant || !rosetteSafetyMode || !exitStyle || !eliminationMode || typeof fogOfWar !== "boolean" || !boardAssetKey || !isValidBoardAssetKey(boardAssetKey) || typeof isActive !== "boolean" || isMatchModeId(id)) {
-    throw new Error("INVALID_PAYLOAD");
-  }
   if (!isGameModeDefinition(draftCandidate)) {
     throw new Error("INVALID_PAYLOAD");
   }
@@ -11760,10 +11870,10 @@ var buildTournamentLiveSummary = (run, nakamaTournament, auditEntries, nowMs) =>
   const roundStats = buildRoundStats(run.bracket);
   const entries = (_b = (_a = run.bracket) == null ? void 0 : _a.entries) != null ? _b : [];
   const totalMatches = entries.length;
-  const completedMatches = roundStats.reduce((total, round) => total + round.completed, 0);
-  const pendingMatches = roundStats.reduce((total, round) => total + round.pending, 0);
-  const readyMatches = roundStats.reduce((total, round) => total + round.ready, 0);
-  const activeMatches = roundStats.reduce((total, round) => total + round.inMatch, 0);
+  const completedMatches = roundStats.reduce((total2, round) => total2 + round.completed, 0);
+  const pendingMatches = roundStats.reduce((total2, round) => total2 + round.pending, 0);
+  const readyMatches = roundStats.reduce((total2, round) => total2 + round.ready, 0);
+  const activeMatches = roundStats.reduce((total2, round) => total2 + round.inMatch, 0);
   const staleEntryCount = entries.filter(
     (entry) => isReadyEntryStale(entry, nowMs) || isInMatchEntryStale(entry, nowMs)
   ).length;
@@ -11887,9 +11997,9 @@ var buildTimelineBuckets = (timestamps, nowMs, bucketCount, bucketHours) => {
     return {
       bucketStart: new Date(bucketStartMs).toISOString(),
       bucketEnd: new Date(bucketEndMs).toISOString(),
-      count: timestamps.reduce((total, timestamp) => {
+      count: timestamps.reduce((total2, timestamp) => {
         const parsed = parseIsoMs2(timestamp);
-        return parsed !== null && parsed >= bucketStartMs && parsed < bucketEndMs ? total + 1 : total;
+        return parsed !== null && parsed >= bucketStartMs && parsed < bucketEndMs ? total2 + 1 : total2;
       }, 0)
     };
   });
@@ -11934,7 +12044,7 @@ var buildSeedSurvival = (bracket) => {
       }
     });
     const remainingSeeds = Array.from(remainingUserIds).map((userId) => seedByUserId[userId]).filter((seed) => typeof seed === "number" && Number.isFinite(seed)).sort((left, right) => left - right);
-    const averageSeedRemaining = remainingSeeds.length > 0 ? Number((remainingSeeds.reduce((total, seed) => total + seed, 0) / remainingSeeds.length).toFixed(2)) : null;
+    const averageSeedRemaining = remainingSeeds.length > 0 ? Number((remainingSeeds.reduce((total2, seed) => total2 + seed, 0) / remainingSeeds.length).toFixed(2)) : null;
     return {
       round,
       label: getRoundLabel(round, bracket.totalRounds),
@@ -15221,6 +15331,10 @@ var ONLINE_AFK_FORFEIT_MS = 3e4;
 var ONLINE_DISCONNECT_GRACE_MS = 15e3;
 var ONLINE_RECONNECT_RESUME_MS = 5e3;
 var REMATCH_WINDOW_MS = 15e3;
+var RPC_PERFECT_MOVES = "perfect_moves";
+var PERFECT_TIMEOUT_MS = 3e3;
+var EMPTY_FINISHED_MATCH_CLOSE_MS = 6e4;
+var EMPTY_MATCH_CLOSE_MS = 24 * 60 * 6e4;
 var BOT_TURN_DELAY_MS = 850;
 var SYSTEM_USER_ID5 = "00000000-0000-0000-0000-000000000000";
 var RPC_AUTH_LINK_CUSTOM = "auth_link_custom";
@@ -16748,6 +16862,7 @@ var matchTerminateHandler = matchTerminate;
 var matchSignalHandler = matchSignal;
 function InitModule(_ctx, logger, nk, initializer) {
   initializer.registerRpc(RPC_AUTH_LINK_CUSTOM, rpcAuthLinkCustom);
+  initializer.registerRpc(RPC_PERFECT_MOVES, rpcPerfectMoves);
   initializer.registerRpc(RPC_GET_PROGRESSION_NAME, rpcGetProgression);
   initializer.registerRpc(RPC_GET_USER_XP_PROGRESS_NAME, rpcGetUserXpProgress);
   initializer.registerRpc(RPC_GET_MY_RATING_PROFILE, rpcGetMyRatingProfile);
@@ -17383,7 +17498,8 @@ function matchInit(_ctx, logger, nk, params) {
     },
     matchEnd: null,
     rematch: createMatchRematchState(),
-    resultRecorded: false
+    resultRecorded: false,
+    emptySinceMs: null
   };
   return { state, tickRate: TICK_RATE, label: MATCH_HANDLER };
 }
@@ -17530,6 +17646,40 @@ var logMatchLoopError = (logger, matchId, state, context, error) => {
     state.gameState.currentTurn,
     error instanceof Error ? error.message : String(error)
   );
+};
+function rpcPerfectMoves(ctx, logger, nk, payload) {
+  if (!ctx.userId) {
+    throw new Error("Authentication required.");
+  }
+  const url = readStringField15(ctx.env, ["PERFECT_PLAY_URL"]);
+  if (!url) {
+    throw new Error("Perfect play is not set up on this server.");
+  }
+  const response = nk.httpRequest(
+    `${url}/moves`,
+    "post",
+    { "Content-Type": "application/json" },
+    payload,
+    PERFECT_TIMEOUT_MS
+  );
+  if (response.code !== 200) {
+    logger.warn("Perfect play service answered %s", response.code);
+    throw new Error("Perfect play is not available.");
+  }
+  return response.body;
+}
+var shouldCloseEmptyMatch = (state, nowMs) => {
+  var _a;
+  const isEmpty = [state.presences, state.spectatorPresences].every(
+    (byUserId) => Object.values(byUserId).every((bySession) => Object.keys(bySession).length === 0)
+  );
+  if (!isEmpty) {
+    state.emptySinceMs = null;
+    return false;
+  }
+  state.emptySinceMs = (_a = state.emptySinceMs) != null ? _a : nowMs;
+  const isFinished = state.gameState.winner !== null && state.resultRecorded;
+  return nowMs - state.emptySinceMs >= (isFinished ? EMPTY_FINISHED_MATCH_CLOSE_MS : EMPTY_MATCH_CLOSE_MS);
 };
 function matchLoop(ctx, logger, nk, dispatcher, _tick, state, messages) {
   var _a, _b, _c, _d;
@@ -17701,6 +17851,11 @@ function matchLoop(ctx, logger, nk, dispatcher, _tick, state, messages) {
     } catch (snapshotError) {
       logMatchLoopError(logger, matchId, state, "rematch_recovery_snapshot", snapshotError);
     }
+  }
+  if (shouldCloseEmptyMatch(state, Date.now())) {
+    logger.info("Closing empty match %s", matchId);
+    unregisterActiveMatch(matchId);
+    return null;
   }
   return { state };
 }
@@ -18742,6 +18897,7 @@ function broadcastSnapshot(dispatcher, state, matchId) {
 var runtimeGlobals = {
   InitModule,
   rpcAuthLinkCustom,
+  rpcPerfectMoves,
   rpcGetUsernameOnboardingStatus,
   rpcClaimUsername,
   rpcGetMyRatingProfile,

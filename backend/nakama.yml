@@ -6,6 +6,8 @@ logger:
 # NAKAMA_DATABASE_ADDRESS
 # NAKAMA_SOCKET_SERVER_KEY
 # NAKAMA_HTTP_KEY
+# The console login and the session and console signing keys are also passed in from the environment
+# (see docker-compose.yml and deploy/docker-compose.prod.yml). Never write them in this file.
 
 socket:
   port: 7350
@@ -14,10 +16,11 @@ socket:
 
 session:
   token_expiry_sec: 7200
-  encryption_key: "6d916eacb622fed61449cfeb3580593ac8cd6cefc504586047f061346e0e98aa"
-  refresh_encryption_key: "b1576dc2ab4285055674e7acc85c3424902ae214498db807b511c70ad6fc8224"
 
 runtime:
+  env:
+    # The perfect play service in docker-compose. Without it, the perfect bot plays like the hard one.
+    - "PERFECT_PLAY_URL=http://perfect:8080"
   path: "/nakama/data/modules"
   js_entrypoint: "build/backend/modules/index.js"
 
@@ -26,6 +29,3 @@ metrics:
 
 console:
   port: 7351
-  username: "admin"
-  password: "password"
-  signing_key: "c8055f65ec35cbe4b5b5fe3af6b5f5b6d988176a0759b255853973016409eab3"

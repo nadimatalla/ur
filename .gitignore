@@ -19,6 +19,9 @@ react-native-filament-1.9.0.tgz
 # Expo web export output
 dist/
 
+# Solution file for the perfect bot (276 MB, made by backend/perfect/solve.c)
+backend/perfect/data/
+
 # Environment variables
 .env
 .env.*
@@ -32,3 +35,5 @@ backend/nakama.yml
 # Machine-local settings and test output
 .claude/settings.local.json
 test-results/
+dist-e2e/
+playwright-report/

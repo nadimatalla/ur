@@ -27,10 +27,6 @@
   }
 }
 
-admin-nakama.urgame.live {
-  reverse_proxy nakama:7351
-}
-
 internals.urgame.live {
   log {
     output stdout

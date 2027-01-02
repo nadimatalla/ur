@@ -24,8 +24,13 @@ Expected values:
 - `POSTGRES_PASSWORD`
 - `NAKAMA_SOCKET_SERVER_KEY`
 - `NAKAMA_HTTP_KEY`
+- `NAKAMA_SESSION_ENCRYPTION_KEY`
+- `NAKAMA_SESSION_REFRESH_ENCRYPTION_KEY`
+- `NAKAMA_CONSOLE_USERNAME`
+- `NAKAMA_CONSOLE_PASSWORD`
+- `NAKAMA_CONSOLE_SIGNING_KEY`
 
-`backend/docker-compose.yml` now requires all three values and will fail fast when they are missing.
+`backend/docker-compose.yml` now requires all of these values and will fail fast when they are missing.
 
 ## Build + Run
 
