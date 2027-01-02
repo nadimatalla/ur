@@ -84,6 +84,7 @@ describe('rpcSubmitCompletedBotMatch', () => {
     const nk = {
       storageRead: jest.fn(),
       storageWrite: jest.fn(),
+      walletUpdate: jest.fn(),
     };
 
     const response = rpcSubmitCompletedBotMatch(

@@ -11,6 +11,7 @@ type RuntimeGlobals = typeof globalThis & {
     },
     payload: string
   ) => string;
+  rpcGetPrivateMatchStatus: RuntimeGlobals['rpcCreatePrivateMatch'];
   matchInit: (
     ctx: Record<string, unknown>,
     logger: { info: jest.Mock; warn: jest.Mock; error?: jest.Mock },

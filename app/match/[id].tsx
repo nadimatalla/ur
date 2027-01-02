@@ -4421,6 +4421,16 @@ export function GameRoom() {
   const socketRef = useRef<Socket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressReconnectRef = useRef(false);
+  // Read through refs: as dependencies of the effect below, these made the page leave and rejoin the
+  // match whenever the window was resized or the challenge list was reloaded.
+  const appendFloatingReactionRef = useRef(appendFloatingReaction);
+  const challengeDefinitionsRef = useRef(challengeDefinitions);
+  const shouldShowChallengeRewardsRef = useRef(shouldShowChallengeRewards);
+  useEffect(() => {
+    appendFloatingReactionRef.current = appendFloatingReaction;
+    challengeDefinitionsRef.current = challengeDefinitions;
+    shouldShowChallengeRewardsRef.current = shouldShowChallengeRewards;
+  }, [appendFloatingReaction, challengeDefinitions, shouldShowChallengeRewards]);
   useEffect(() => {
     if (!matchId) return;
     if (isOffline) {
@@ -4490,7 +4500,7 @@ export function GameRoom() {
           remainingForSender: payload.remainingForSender,
           createdAtMs: payload.createdAtMs,
         });
-        appendFloatingReaction(payload);
+        appendFloatingReactionRef.current(payload);
         if (payload.senderUserId === authenticatedUserId) {
           setEmojiReactionsRemaining(payload.remainingForSender);
         }
@@ -4567,9 +4577,9 @@ export function GameRoom() {
         setMatchRewardsErrorMessage(null);
         setIsRefreshingMatchRewards(false);
 
-        if (shouldShowChallengeRewards) {
+        if (shouldShowChallengeRewardsRef.current) {
           setMatchChallengeSummary(
-            buildMatchChallengeRewardSummary(payload.matchId, challengeDefinitions, payload.challengeProgress),
+            buildMatchChallengeRewardSummary(payload.matchId, challengeDefinitionsRef.current, payload.challengeProgress),
           );
         } else {
           setMatchChallengeSummary(null);
@@ -4672,6 +4682,7 @@ export function GameRoom() {
           retryDelayMs: 1_000,
           createStatus: true,
         });
+        if (!isMounted) return;
         attachSocketHandlers(socket);
         const joinMetadata = isSpectatorMode ? { role: 'spectator' } : undefined;
         const match = effectiveMatchToken
@@ -4699,6 +4710,8 @@ export function GameRoom() {
         setMatchId(match.match_id);
         setSocketState('connected');
       } catch (error) {
+        // A newer run of this effect owns the connection now, so leave it alone.
+        if (!isMounted) return;
         console.error(error);
         suppressReconnectRef.current = isMatchNotFoundSocketError(error) || isUnauthorizedNakamaError(error);
         disposeSocket(socketRef.current);
@@ -4724,8 +4737,6 @@ export function GameRoom() {
     };
   }, [
     applyServerSnapshot,
-    appendFloatingReaction,
-    challengeDefinitions,
     isOffline,
     isSpectatorMode,
     matchId,
@@ -4741,7 +4752,6 @@ export function GameRoom() {
     setPlayerColor,
     setSocketState,
     setMatchPresences,
-    shouldShowChallengeRewards,
     setTournamentRewardFallbackActive,
     setTournamentRewardSummary,
     setMatchRewardsErrorMessage,

@@ -30,6 +30,7 @@ jest.mock('./tournaments/matchResults', () => {
   };
 });
 
+import { MatchOpCode } from '../../shared/urMatchProtocol';
 import { applyMove, createInitialState, getValidMoves } from '../../logic/engine';
 import { PATH_LENGTH } from '../../logic/constants';
 import { processCompletedMatch } from './challenges';
@@ -97,6 +98,17 @@ const createNakama = () => ({
   storageRead: jest.fn(() => []),
   storageWrite: jest.fn(),
 });
+
+/** The server rolls with the secure generator. Each value is one die: 0.5 or more counts. */
+const mockDice = (...units: number[]) => {
+  const spy = jest.spyOn(globalThis.crypto, 'getRandomValues');
+  units.forEach((unit) =>
+    spy.mockImplementationOnce((array) => {
+      (array as unknown as Uint32Array)[0] = Math.floor(unit * 2 ** 32);
+      return array;
+    }),
+  );
+};
 
 const createDispatcher = () => ({
   broadcastMessage: jest.fn(),
@@ -239,12 +251,7 @@ describe('authoritative online timer runtime', () => {
   it('rolling-phase timeout auto-rolls and auto-moves the first legal move', () => {
     const runtime = globalThis as RuntimeGlobals;
     const nowSpy = jest.spyOn(Date, 'now');
-    const randomSpy = jest.spyOn(Math, 'random');
-    randomSpy
-      .mockReturnValueOnce(0.9)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1);
+    mockDice(0.9, 0.1, 0.1, 0.1);
 
     const { ctx, logger, nk, dispatcher, state } = initializeStartedMatch(runtime, nowSpy);
     nowSpy.mockReturnValue(12_001);
@@ -271,12 +278,7 @@ describe('authoritative online timer runtime', () => {
   it('starts tournament bot matches with one human presence and plays bot turns on the short bot delay', () => {
     const runtime = globalThis as RuntimeGlobals;
     const nowSpy = jest.spyOn(Date, 'now');
-    const randomSpy = jest.spyOn(Math, 'random');
-    randomSpy
-      .mockReturnValueOnce(0.9)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1);
+    mockDice(0.9, 0.1, 0.1, 0.1);
 
     const ctx = { matchId: 'match-bot-1' };
     const logger = createLogger();
@@ -336,12 +338,7 @@ describe('authoritative online timer runtime', () => {
   it('does not reset AFK when a convenience auto-roll is submitted', () => {
     const runtime = globalThis as RuntimeGlobals;
     const nowSpy = jest.spyOn(Date, 'now');
-    const randomSpy = jest.spyOn(Math, 'random');
-    randomSpy
-      .mockReturnValueOnce(0.9)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1);
+    mockDice(0.9, 0.1, 0.1, 0.1);
 
     const { ctx, logger, nk, dispatcher, state } = initializeStartedMatch(runtime, nowSpy);
     nowSpy.mockReturnValue(2_500);
@@ -588,8 +585,8 @@ describe('authoritative online timer runtime', () => {
     const { ctx, logger, nk, dispatcher, state } = initializeStartedMatch(runtime, nowSpy);
     nowSpy.mockReturnValue(2_500);
     dispatcher.broadcastMessage.mockClear();
-    dispatcher.broadcastMessage.mockImplementation(() => {
-      throw new Error('dispatcher failed');
+    dispatcher.broadcastMessage.mockImplementation((opCode: number) => {
+      if (opCode === MatchOpCode.STATE_SNAPSHOT) throw new Error('dispatcher failed');
     });
 
     state.gameState = createInitialState();
@@ -631,12 +628,7 @@ describe('authoritative online timer runtime', () => {
   it('hands off the turn and resets the timer when a timeout roll has no legal moves', () => {
     const runtime = globalThis as RuntimeGlobals;
     const nowSpy = jest.spyOn(Date, 'now');
-    const randomSpy = jest.spyOn(Math, 'random');
-    randomSpy
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.1);
+    mockDice(0.1, 0.1, 0.1, 0.1);
 
     const { ctx, logger, nk, dispatcher, state } = initializeStartedMatch(runtime, nowSpy);
     nowSpy.mockReturnValue(12_001);

@@ -188,7 +188,7 @@ describe('authoritative match presence handling', () => {
     });
 
     const spectatorPresence = createPresence('spectator-user', 'spectator-session-1');
-    let state = initialized.state;
+    let state: any = initialized.state;
     state.openOnlineMatchId = 'open-live-1';
     state.openOnlineMatchCreatorUserId = 'creator-user';
     state.openOnlineMatchJoinerUserId = 'joiner-user';

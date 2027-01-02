@@ -573,7 +573,7 @@ export default function Lobby() {
                     bodyFontFamily={bodyFontFamily}
                     compact={isDenseLayout}
                     source={featuredOnlineActionCard}
-                    contentShiftY={isDenseLayout ? 22 : 26}
+                    contentShiftY={isDenseLayout ? 40 : 26}
                     flexible
                   >
                     {tournamentErrorMessage && !isTransportDisabledWarning(tournamentErrorMessage) ? (
@@ -662,7 +662,7 @@ export default function Lobby() {
                     bodyFontFamily={bodyFontFamily}
                     compact={isDenseLayout}
                     source={featuredOnlineActionCard}
-                    contentShiftY={isDenseLayout ? 22 : 26}
+                    contentShiftY={isDenseLayout ? 40 : 26}
                     flexible
                   >
                     {openMatchesError && !isTransportDisabledWarning(openMatchesError) ? (
@@ -1300,7 +1300,10 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   sectionCellCompact: {
-    flex: 0,
+    // Stacked cards keep their own height. Sharing it (flex: 1) collapses them on top of each other.
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: 'auto',
     width: '100%',
   },
   gridSectionTitle: {

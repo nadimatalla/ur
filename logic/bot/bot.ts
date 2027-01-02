@@ -5,6 +5,7 @@ import { getPathCoord, getPathLength } from '../pathVariants';
 import { getThrowOutcomeDistribution, resolveThrowOutcome } from '../matchConfigs';
 import { BotDifficulty, DEFAULT_BOT_DIFFICULTY } from './types';
 import { isContestedWarTile } from '../rules';
+import { getStandardBotMove, usesStandardRules } from './standardBot';
 
 type SearchContext = {
   rootColor: PlayerColor;
@@ -364,6 +365,8 @@ export const getBotMove = (
   roll: number,
   difficulty: BotDifficulty = DEFAULT_BOT_DIFFICULTY,
 ): MoveAction | null => {
+  if (usesStandardRules(state.matchConfig)) return getStandardBotMove(state, roll, difficulty);
+
   const searchState = stripHistory(state);
   const moves = getValidMoves(searchState, roll);
   if (moves.length === 0) return null;

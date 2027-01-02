@@ -13,13 +13,19 @@ services:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "nakama", "-d", "nakama"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
   nakama:
-    image: heroiclabs/nakama:3.37.0
+    image: heroiclabs/nakama:3.38.0
     container_name: ur-nakama
     restart: unless-stopped
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     volumes:
       - ./nakama.yml:/nakama/data/nakama.yml:ro
       - ./modules:/nakama/data/modules:ro
@@ -27,6 +33,11 @@ services:
       NAKAMA_DATABASE_ADDRESS: "nakama:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@postgres:5432/nakama?sslmode=disable"
       NAKAMA_SOCKET_SERVER_KEY: ${NAKAMA_SOCKET_SERVER_KEY:?Set NAKAMA_SOCKET_SERVER_KEY in backend/.env}
       NAKAMA_HTTP_KEY: ${NAKAMA_HTTP_KEY:?Set NAKAMA_HTTP_KEY in backend/.env}
+      NAKAMA_SESSION_ENCRYPTION_KEY: ${NAKAMA_SESSION_ENCRYPTION_KEY:?Set NAKAMA_SESSION_ENCRYPTION_KEY in backend/.env}
+      NAKAMA_SESSION_REFRESH_ENCRYPTION_KEY: ${NAKAMA_SESSION_REFRESH_ENCRYPTION_KEY:?Set NAKAMA_SESSION_REFRESH_ENCRYPTION_KEY in backend/.env}
+      NAKAMA_CONSOLE_USERNAME: ${NAKAMA_CONSOLE_USERNAME:?Set NAKAMA_CONSOLE_USERNAME in backend/.env}
+      NAKAMA_CONSOLE_PASSWORD: ${NAKAMA_CONSOLE_PASSWORD:?Set NAKAMA_CONSOLE_PASSWORD in backend/.env}
+      NAKAMA_CONSOLE_SIGNING_KEY: ${NAKAMA_CONSOLE_SIGNING_KEY:?Set NAKAMA_CONSOLE_SIGNING_KEY in backend/.env}
     ports:
       - "127.0.0.1:7350:7350"
       - "127.0.0.1:7351:7351"
@@ -34,8 +45,33 @@ services:
       - "/bin/sh"
       - "-ecx"
       - >
-          /nakama/nakama migrate up --database.address "$NAKAMA_DATABASE_ADDRESS" &&
+          /nakama/nakama migrate up --database.address "$$NAKAMA_DATABASE_ADDRESS" &&
           exec /nakama/nakama --config /nakama/data/nakama.yml
+          --database.address "$$NAKAMA_DATABASE_ADDRESS"
+          --socket.server_key "$$NAKAMA_SOCKET_SERVER_KEY"
+          --runtime.http_key "$$NAKAMA_HTTP_KEY"
+          --session.encryption_key "$$NAKAMA_SESSION_ENCRYPTION_KEY"
+          --session.refresh_encryption_key "$$NAKAMA_SESSION_REFRESH_ENCRYPTION_KEY"
+          --console.username "$$NAKAMA_CONSOLE_USERNAME"
+          --console.password "$$NAKAMA_CONSOLE_PASSWORD"
+          --console.signing_key "$$NAKAMA_CONSOLE_SIGNING_KEY"
+    healthcheck:
+      test: ["CMD", "/nakama/nakama", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Only starts with `--profile perfect`, because it needs the solution file. See backend/perfect/README.md.
+  perfect:
+    profiles: ["perfect"]
+    image: node:22-alpine
+    container_name: ur-perfect
+    restart: unless-stopped
+    command: ["node", "/app/server.js"]
+    user: node
+    volumes:
+      - ./perfect/build:/app:ro
+      - ./perfect/data:/data:ro
 
 volumes:
   postgres_data:

@@ -63,6 +63,29 @@ describe('NakamaService', () => {
     });
   });
 
+  it('does not let a cancelled connection replace the one opened after it', async () => {
+    const service = new NakamaService();
+    const session = { token: 't', refresh_token: 'r', isexpired: jest.fn(() => false) } as never;
+    jest.spyOn(service, 'loadSession').mockResolvedValue(session);
+    const slow = createDeferred<void>();
+    const firstSocket = { connect: jest.fn(() => slow.promise), disconnect: jest.fn() };
+    const secondSocket = { connect: jest.fn().mockResolvedValue(session), disconnect: jest.fn() };
+    mockCreateSocket.mockReturnValueOnce(firstSocket).mockReturnValueOnce(secondSocket);
+
+    const first = service.connectSocketWithRetry();
+    const firstResult = expect(first).rejects.toThrow('no longer needed');
+    await Promise.resolve();
+    await Promise.resolve();
+    service.disconnectSocket(false);
+    await expect(service.connectSocketWithRetry()).resolves.toBe(secondSocket);
+    slow.resolve();
+    await firstResult;
+
+    expect(firstSocket.disconnect).toHaveBeenCalled();
+    expect(secondSocket.disconnect).not.toHaveBeenCalled();
+    expect(service.getSocket()).toBe(secondSocket);
+  });
+
   it('clears the cached socket when the socket disconnect callback fires', async () => {
     const service = new NakamaService();
     const session = {

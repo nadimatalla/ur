@@ -13,6 +13,13 @@ jest.mock('expo-router', () => ({
   }),
 }));
 
+jest.mock('@/src/transitions/ScreenTransitionContext', () => ({
+  useScreenTransition: () => async ({ action }: { action: () => void }) => {
+    action();
+    return true;
+  },
+}));
+
 describe('WatchTutorialScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();

@@ -1,3 +1,4 @@
+import type { HoverableState } from '@/components/ui/pressableState';
 import {
   urButtonPalettes,
   urTextVariants,
@@ -98,7 +99,7 @@ export const Button: React.FC<ButtonProps> = ({
         pressed && !isDisabled ? styles.pressablePressed : null,
       ]}
     >
-      {({ pressed, hovered }) => {
+      {({ pressed, hovered }: HoverableState) => {
         const palette = isDisabled ? disabledPalette : variants[variant];
         const isRoyalPrimary = variant === 'primary';
 

@@ -266,7 +266,8 @@ export default function LoginScreen() {
             </ImageBackground>
           </View>
 
-          <View style={styles.footerCopy}>
+          {/* The panel art is taller than its box on phones, so this can lie over the buttons. */}
+          <View pointerEvents="none" style={styles.footerCopy}>
             {Platform.OS !== 'web' ? (
               <Text style={[styles.supportText, styles.platformNote, isCompactLayout && styles.supportTextCompact]}>
                 Native Google sign-in still needs platform client configuration.

@@ -267,6 +267,7 @@ declare namespace nkruntime {
 }
 
 type MatchState = {
+  emptySinceMs: number | null;
   presences: Record<string, Record<string, nkruntime.Presence>>;
   spectatorPresences: Record<string, Record<string, nkruntime.Presence>>;
   assignments: Record<string, PlayerColor>;
@@ -459,6 +460,12 @@ const ONLINE_AFK_FORFEIT_MS = 30_000;
 const ONLINE_DISCONNECT_GRACE_MS = 15_000;
 const ONLINE_RECONNECT_RESUME_MS = 5_000;
 const REMATCH_WINDOW_MS = 15_000;
+const RPC_PERFECT_MOVES = "perfect_moves";
+const PERFECT_TIMEOUT_MS = 3_000;
+/** How long a finished match stays open once everyone has left. Longer than the rematch window. */
+const EMPTY_FINISHED_MATCH_CLOSE_MS = 60_000;
+/** How long any other match may sit empty, for example a private game whose code is still being shared. */
+const EMPTY_MATCH_CLOSE_MS = 24 * 60 * 60_000;
 const BOT_TURN_DELAY_MS = 850;
 const SYSTEM_USER_ID = "00000000-0000-0000-0000-000000000000";
 
@@ -2572,6 +2579,7 @@ function InitModule(
   initializer: nkruntime.Initializer
 ) {
   initializer.registerRpc(RPC_AUTH_LINK_CUSTOM, rpcAuthLinkCustom);
+  initializer.registerRpc(RPC_PERFECT_MOVES, rpcPerfectMoves);
   initializer.registerRpc(RPC_GET_PROGRESSION_NAME, rpcGetProgression);
   initializer.registerRpc(RPC_GET_USER_XP_PROGRESS_NAME, rpcGetUserXpProgress);
   initializer.registerRpc(RPC_GET_MY_RATING_PROFILE, rpcGetMyRatingProfile);
@@ -3406,6 +3414,7 @@ function matchInit(
     matchEnd: null,
     rematch: createMatchRematchState(),
     resultRecorded: false,
+    emptySinceMs: null,
   };
 
   return { state, tickRate: TICK_RATE, label: MATCH_HANDLER };
@@ -3623,6 +3632,51 @@ const logMatchLoopError = (
   );
 };
 
+/** Passes a position to the perfect play service (backend/perfect), which validates it. */
+function rpcPerfectMoves(
+  ctx: nkruntime.Context,
+  logger: nkruntime.Logger,
+  nk: nkruntime.Nakama,
+  payload: string
+): string {
+  if (!ctx.userId) {
+    throw new Error("Authentication required.");
+  }
+
+  const url = readStringField(ctx.env, ["PERFECT_PLAY_URL"]);
+  if (!url) {
+    throw new Error("Perfect play is not set up on this server.");
+  }
+
+  const response = nk.httpRequest(
+    `${url}/moves`,
+    "post",
+    { "Content-Type": "application/json" },
+    payload,
+    PERFECT_TIMEOUT_MS
+  );
+  if (response.code !== 200) {
+    logger.warn("Perfect play service answered %s", response.code);
+    throw new Error("Perfect play is not available.");
+  }
+  return response.body;
+}
+
+/** Nakama keeps a match running until its loop returns null, so empty ones have to be closed here. */
+const shouldCloseEmptyMatch = (state: MatchState, nowMs: number): boolean => {
+  const isEmpty = [state.presences, state.spectatorPresences].every((byUserId) =>
+    Object.values(byUserId).every((bySession) => Object.keys(bySession).length === 0)
+  );
+  if (!isEmpty) {
+    state.emptySinceMs = null;
+    return false;
+  }
+
+  state.emptySinceMs = state.emptySinceMs ?? nowMs;
+  const isFinished = state.gameState.winner !== null && state.resultRecorded;
+  return nowMs - state.emptySinceMs >= (isFinished ? EMPTY_FINISHED_MATCH_CLOSE_MS : EMPTY_MATCH_CLOSE_MS);
+};
+
 function matchLoop(
   ctx: nkruntime.Context,
   logger: nkruntime.Logger,
@@ -3631,7 +3685,7 @@ function matchLoop(
   _tick: number,
   state: MatchState,
   messages: nkruntime.MatchMessage[]
-): { state: MatchState } {
+): { state: MatchState } | null {
   const matchId = getMatchId(ctx);
   const nowMs = Date.now();
 
@@ -3834,6 +3888,12 @@ function matchLoop(
     } catch (snapshotError) {
       logMatchLoopError(logger, matchId, state, "rematch_recovery_snapshot", snapshotError);
     }
+  }
+
+  if (shouldCloseEmptyMatch(state, Date.now())) {
+    logger.info("Closing empty match %s", matchId);
+    unregisterActiveMatch(matchId);
+    return null;
   }
 
   return { state };
@@ -5219,6 +5279,7 @@ function broadcastSnapshot(dispatcher: nkruntime.MatchDispatcher, state: MatchSt
 type RuntimeGlobalBindings = {
   InitModule: typeof InitModule;
   rpcAuthLinkCustom: typeof rpcAuthLinkCustom;
+  rpcPerfectMoves: typeof rpcPerfectMoves;
   rpcGetUsernameOnboardingStatus: typeof rpcGetUsernameOnboardingStatus;
   rpcClaimUsername: typeof rpcClaimUsername;
   rpcGetMyRatingProfile: typeof rpcGetMyRatingProfile;
@@ -5261,6 +5322,7 @@ type RuntimeGlobalBindings = {
 const runtimeGlobals: RuntimeGlobalBindings = {
   InitModule,
   rpcAuthLinkCustom,
+  rpcPerfectMoves,
   rpcGetUsernameOnboardingStatus,
   rpcClaimUsername,
   rpcGetMyRatingProfile,
