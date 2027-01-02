@@ -78,5 +78,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ur-internals/package-lock.json
+      # The admin site shares code with the app, whose tsconfig needs the app's packages.
+      - run: npm ci --ignore-scripts
+        working-directory: .
       - run: npm ci
       - run: npm run build
