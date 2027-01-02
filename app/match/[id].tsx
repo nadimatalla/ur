@@ -27,6 +27,7 @@ import {
   NO_MOVE_MESSAGE_MS,
   type MatchMessage,
 } from '@/src/match/matchMessages';
+import { getMatchRules } from '@/src/match/matchRules';
 import { getNextBotDifficulty, getNextGoal, getResultLine, getTryBotLabel } from '@/src/match/matchResult';
 import { MatchMessageBar } from '@/components/game/MatchMessageBar';
 import { GameStageHUD } from '@/components/game/GameStageHUD';
@@ -373,6 +374,8 @@ const resolveFallbackXpRewardPresentation = (params: {
 
 // Shrinks the board so the lesson card fits below it on a phone.
 const ROYAL_ROAD_BOARD_SCALE = 0.6;
+const PHONE_LANDSCAPE_RAIL_WIDTH = 44;
+const PHONE_LANDSCAPE_DICE_WIDTH = 232;
 
 const JackpotRollResultText = ({
   active,
@@ -1546,6 +1549,7 @@ export function GameRoom() {
   const [tutorialCoachInterlude, setTutorialCoachInterlude] = React.useState<TutorialResultModalContent | null>(null);
   const [tutorialForcedNoMove, setTutorialForcedNoMove] = React.useState(false);
   const [royalRoadPageIndex, setRoyalRoadPageIndex] = React.useState(0);
+  const [showRules, setShowRules] = React.useState(false);
   const [isTimerChoiceVisible, setIsTimerChoiceVisible] = React.useState(false);
   const [tutorialPinnedObjectiveBanner, setTutorialPinnedObjectiveBanner] = React.useState<string | null>(null);
   const [tutorialLessonIndex, setTutorialLessonIndex] = React.useState(0);
@@ -2791,6 +2795,8 @@ export function GameRoom() {
   const isChoosingTimer =
     isTimerChoiceVisible && isOfflineBotMatch && introsComplete && !isScriptedTutorialPhase && !tutorialCoachVisible &&
     gameState.winner === null;
+  /** A bot game waits while the player reads or decides. */
+  const isBotGamePaused = isChoosingTimer || (showRules && isOfflineBotMatch);
   const messageViewer = isSpectatorMode || isOfflineLocalPvPMatch ? null : resolvedPlayerColor;
   const showMatchMessage = React.useCallback((message: MatchMessage | null, delayMs = 0) => {
     if (matchMessageTimerRef.current) {
@@ -3008,7 +3014,7 @@ export function GameRoom() {
   }, []);
 
   useGameLoop({
-    enabled: isOfflineBotMatch && !isScriptedTutorialPhase && !isChoosingTimer && introsComplete && !showRulesIntroModal,
+    enabled: isOfflineBotMatch && !isScriptedTutorialPhase && !isBotGamePaused && introsComplete && !showRulesIntroModal,
     isBoardBusy: hasActiveBoardMoveAnimation,
     isRolling: isRollingVisualActive,
     onBotSelectPiece: handleBotSelectedPiece,
@@ -4220,7 +4226,7 @@ export function GameRoom() {
       !isOfflineBotMatch ||
       !introsComplete ||
       isScriptedTutorialPhase ||
-      isChoosingTimer ||
+      isBotGamePaused ||
       !botTimerEnabled ||
       !isOpponentReadyToPlay ||
       !isMyTurn ||
@@ -4267,7 +4273,7 @@ export function GameRoom() {
     };
   }, [
     botTimerEnabled,
-    isChoosingTimer,
+    isBotGamePaused,
     gameState.phase,
     gameState.winner,
     isOpponentReadyToPlay,
@@ -5277,6 +5283,7 @@ export function GameRoom() {
   );
   const useSideColumns = matchStageViewportMode.useSideColumns;
   const isMobileLayout = matchStageViewportMode.useMobileLayout;
+  const isPhoneLandscape = matchStageViewportMode.isPhoneLandscape;
   const isMobileWebLayout = isWebLayout && isMobileLayout;
   const showMobileWebStatusInfoButton = isMobileWebLayout && Boolean(onlineMatchStatusPillText);
   const showInlineMatchStatusPopover = showMobileWebStatusInfoButton && showMatchStatusInfo;
@@ -5299,7 +5306,9 @@ export function GameRoom() {
     viewportHeight,
     viewportWidth,
   });
-  const sideColumnWidth = useSideColumns
+  const sideColumnWidth = isPhoneLandscape
+    ? Math.max(150, Math.floor((stageContentWidth - viewportHeight * 0.45) / 2) - PHONE_LANDSCAPE_RAIL_WIDTH - boardClusterGap * 2)
+    : useSideColumns
     ? resolveMatchStageSideColumnWidth({
       isTabletLandscape: matchStageViewportMode.isTabletLandscape,
       stageContentWidth,
@@ -5365,7 +5374,7 @@ export function GameRoom() {
   const verticalBoardCols = BOARD_ROWS;
   const verticalBoardGapTotal = (verticalBoardRows - 1) * boardGridGap;
   const boardSlotWidth = boardSlotSize.width > 0 ? boardSlotSize.width : boardWidthLimitByLayout;
-  const boardSlotHeight = boardSlotSize.height > 0 ? boardSlotSize.height : Math.max(0, viewportHeight * (useSideColumns ? 0.9 : 0.45));
+  const boardSlotHeight = isPhoneLandscape ? viewportHeight - urTheme.spacing.sm : boardSlotSize.height > 0 ? boardSlotSize.height : Math.max(0, viewportHeight * (useSideColumns ? 0.9 : 0.45));
   const boardWidthLimitByHeight = Math.min(
     urTheme.layout.boardMax,
     boardOuterPadding +
@@ -5377,7 +5386,7 @@ export function GameRoom() {
   const mobileBoardScaleBoost = isMobileLayout ? 1.28 : 1;
   const mobileBoardScaleCap = isMobileLayout ? 1.28 : 1.2;
   const baseBoardScale = Math.max(
-    0.24,
+    isPhoneLandscape ? 0 : 0.24,
     Math.min(mobileBoardScaleCap, (targetBoardWidth / Math.max(boardBaseWidth, 1)) * mobileBoardScaleBoost),
   );
   const layoutBoardScale = useMobileSideReserveRails
@@ -5418,7 +5427,9 @@ export function GameRoom() {
     ? Math.max(0, supportColumnTopInset - webDiceVisualTopInset)
     : 0;
   const webRollButtonSize = showWebSideDiceVisual
-    ? Math.min(Math.max(Math.round(sideColumnWidth * 0.42), 88), compactSupportUi ? 104 : 112)
+    ? isPhoneLandscape
+      ? 84
+      : Math.min(Math.max(Math.round(sideColumnWidth * 0.42), 88), compactSupportUi ? 104 : 112)
     : 0;
   const webHourglassSize = showWebSideDiceVisual
     ? Math.max(44, Math.round(webRollButtonSize / HOURGLASS_HEIGHT_RATIO))
@@ -5843,7 +5854,7 @@ export function GameRoom() {
     !SHOULD_BYPASS_CINEMATIC_INTROS &&
     !hasPlayedReserveCascadeIntro &&
     hasMeasuredReserveTargets;
-  const isTurnTimerVisible = introsComplete && !isScriptedTutorialPhase && !isChoosingTimer && botTimerEnabled;
+  const isTurnTimerVisible = introsComplete && !isScriptedTutorialPhase && !isBotGamePaused && botTimerEnabled;
   const isVisualTurnTimerRunning =
     isTurnTimerVisible &&
     gameState.phase !== 'ended' &&
@@ -6212,6 +6223,44 @@ export function GameRoom() {
       </View>
     );
   };
+  const renderWideDiceButton = () => (
+    <Dice
+      animationDurationMs={diceAnimationDurationMs}
+      value={displayedRollValue}
+      resultLabel={displayedRollLabel}
+      rolling={isRollingVisualActive}
+      onRoll={handleRoll}
+      onResultShown={handleRollResultShown}
+      canRoll={introsComplete && canRoll}
+      pressedIn={introsComplete ? isRollButtonPressedIn : false}
+      mode="stage"
+      compact={compactSupportUi}
+      showNumericResult={false}
+      showStatusCopy={introsComplete}
+      showVisual={false}
+      visualPlacement={detachedDiceVisualPlacement}
+      artSize={webRollButtonSize}
+      onMeasuredWidth={handleRollButtonMeasuredWidth}
+    />
+  );
+  const renderLandscapeRail = (color: PlayerColor) => (
+    <View style={{ width: PHONE_LANDSCAPE_RAIL_WIDTH, paddingTop: 48 }}>
+      <PieceRail
+        label={color === 'light' ? 'Light Reserve' : 'Dark Reserve'}
+        color={color}
+        cosmeticPlayerColor={cosmeticPlayerColor}
+        tokenVariant={color}
+        orientation="vertical"
+        showTrayArt={false}
+        piecePixelSize={Math.min(36, reservePiecePixelSize)}
+        reserveCount={color === 'light' ? lightReserve : darkReserve}
+        totalCount={pieceCountPerSide}
+        active={introsComplete && !shouldFreezeForfeitMotion && activeTurnColor === color}
+        hideReservePieces={shouldHideReservePieces}
+        onReserveSlotsLayout={color === 'light' ? setLightReserveSlots : setDarkReserveSlots}
+      />
+    </View>
+  );
   const renderTutorialObjectiveBanner = ({
     inline = false,
     style,
@@ -6609,6 +6658,8 @@ export function GameRoom() {
       ) : null}
 
       <View
+        // The header lies over the top row of the board on short screens, so only its buttons take taps.
+        pointerEvents="box-none"
         style={[
           styles.topChrome,
           useInlineTopChromeLayout && styles.topChromeMobile,
@@ -6617,6 +6668,7 @@ export function GameRoom() {
         ]}
       >
         <View
+          pointerEvents="box-none"
           style={[
             styles.topChromeLeft,
             useInlineTopChromeLayout && styles.topChromeLeftMobile,
@@ -6641,7 +6693,7 @@ export function GameRoom() {
               ]}
             />
           )}
-          <View style={[styles.topChromeTitleStack, useInlineTopChromeLayout && styles.topChromeTitleStackMobile]}>
+          <View pointerEvents="none" style={[styles.topChromeTitleStack, useInlineTopChromeLayout && styles.topChromeTitleStackMobile]}>
             <Text
               numberOfLines={1}
               style={[
@@ -6704,6 +6756,20 @@ export function GameRoom() {
                   <Text style={styles.topMenuLabel}>Copy Code</Text>
                 </Pressable>
               ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Show the rules"
+                onPress={() => {
+                  resumeAnnouncementCuesFromInteraction();
+                  setShowTopMenu(false);
+                  setShowMatchStatusInfo(false);
+                  setShowRules(true);
+                }}
+                style={({ pressed }) => [styles.topMenuItem, pressed && styles.topMenuItemPressed]}
+              >
+                <MaterialIcons name="menu-book" size={18} color={TOP_CHROME_ACCENT} />
+                <Text style={styles.topMenuLabel}>Rules</Text>
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Send feedback"
@@ -6815,7 +6881,9 @@ export function GameRoom() {
                     right: mobileScoreRowInset,
                   },
                 ]
-                : undefined,
+                : isPhoneLandscape
+                  ? [styles.landscapeObjectiveBanner, { maxWidth: sideColumnWidth - 6 }]
+                  : undefined,
             })
             : null}
           <View
@@ -6936,7 +7004,71 @@ export function GameRoom() {
             </View>
           </View>
 
-          {useSideColumns ? (
+          {isPhoneLandscape ? (
+            <View testID="phone-landscape-stage" style={[styles.boardClusterWide, { gap: boardClusterGap }]}>
+              <View
+                pointerEvents="none"
+                style={[styles.landscapeColumn, { width: sideColumnWidth, paddingTop: webDiceVisualTopInset }]}
+              >
+                <JackpotRollResultText
+                  active={showWebRollResult && shouldJackpotGlowRollText}
+                  numberOfLines={1}
+                  style={[
+                    styles.webRollResultValue,
+                    { fontFamily: rollResultFontFamily, fontSize: displayedRollLabel !== null ? 22 : 40, lineHeight: 52 },
+                  ]}
+                >
+                  {showWebRollResult ? (displayedRollText ?? '') : ''}
+                </JackpotRollResultText>
+                {isTurnTimerVisible ? (
+                  <View>
+                    <GameStageHUD
+                      isMyTurn={isMyTurn}
+                      canRoll={canRoll}
+                      phase={gameState.phase}
+                      compact
+                      layout="inline"
+                      timerDurationMs={resolvedTurnTimerDurationMs}
+                      timerRemainingMs={resolvedTurnTimerRemainingMs}
+                      timerIsRunning={isVisualTurnTimerRunning}
+                      timerKey={resolvedTurnTimerKey}
+                      timerWarningThreshold={VISUAL_TURN_TIMER_WARNING_THRESHOLD}
+                      timerSize={30}
+                    />
+                  </View>
+                ) : null}
+              </View>
+              {renderLandscapeRail('light')}
+              <View style={styles.boardCenterColumn}>
+                <View style={[styles.boardViewport, styles.landscapeBoard]}>{liveBoard}</View>
+              </View>
+              {renderLandscapeRail('dark')}
+              <View style={[styles.landscapeColumn, { width: sideColumnWidth, paddingTop: webDiceVisualTopInset }]}>
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.landscapeDice,
+                    { transform: [{ scale: Math.min(1, sideColumnWidth / PHONE_LANDSCAPE_DICE_WIDTH) }] },
+                  ]}
+                >
+                  <DiceStageVisual
+                    animationDurationMs={diceAnimationDurationMs}
+                    value={displayedRollValue}
+                    rolling={isRollingVisualActive}
+                    canRoll={introsComplete && canRoll}
+                    compact
+                    fitToContainer
+                    onResultShown={handleRollResultShown}
+                    visible={showPersistentDiceVisual}
+                  />
+                </View>
+                <View style={styles.landscapeActions}>
+                  {renderWideDiceButton()}
+                  {renderEmojiReactionControl(undefined, true, webRollButtonSize)}
+                </View>
+              </View>
+            </View>
+          ) : useSideColumns ? (
             <View style={[styles.boardClusterWide, { gap: boardClusterGap }]}>
               <View
                 style={[
@@ -7076,24 +7208,7 @@ export function GameRoom() {
                 {showWebSideDiceVisual ? (
                   <View style={[styles.webUnderTrayControl, { minHeight: webRollButtonSize }]}>
                     <View style={[styles.webUnderTrayButtonWrap, styles.rollActionStack]}>
-                      <Dice
-                        animationDurationMs={diceAnimationDurationMs}
-                        value={displayedRollValue}
-                        resultLabel={displayedRollLabel}
-                        rolling={isRollingVisualActive}
-                        onRoll={handleRoll}
-                        onResultShown={handleRollResultShown}
-                        canRoll={introsComplete && canRoll}
-                        pressedIn={introsComplete ? isRollButtonPressedIn : false}
-                        mode="stage"
-                        compact={compactSupportUi}
-                        showNumericResult={false}
-                        showStatusCopy={introsComplete}
-                        showVisual={false}
-                        visualPlacement={detachedDiceVisualPlacement}
-                        artSize={webRollButtonSize}
-                        onMeasuredWidth={handleRollButtonMeasuredWidth}
-                      />
+                      {renderWideDiceButton()}
                       {renderEmojiReactionControl(styles.diceReactionControlBelow, compactSupportUi, webRollButtonSize)}
                     </View>
                   </View>
@@ -7384,6 +7499,7 @@ export function GameRoom() {
           announcement={matchMessageAnnouncement}
           bottomInset={insets.bottom}
           isNarrow={isMobileLayout}
+          columnWidth={isPhoneLandscape ? sideColumnWidth : undefined}
         />
       ) : null}
 
@@ -7401,7 +7517,7 @@ export function GameRoom() {
         message={rulesIntro?.message}
         actionLabel="Close"
         onAction={() => setShowRulesIntroModal(false)}
-        maxWidth={520}
+        maxWidth={isPhoneLandscape ? 720 : 520}
       />
 
       {CinematicXpRewardModalComponent ? (
@@ -7412,6 +7528,15 @@ export function GameRoom() {
           onComplete={handleXpRewardPresentationComplete}
         />
       ) : null}
+
+      <Modal
+        visible={showRules}
+        title="Rules"
+        message={getMatchRules(gameState.matchConfig)}
+        actionLabel="Back to the game"
+        onAction={() => setShowRules(false)}
+        maxWidth={isPhoneLandscape ? 720 : 520}
+      />
 
       <Modal
         visible={isChoosingTimer}
@@ -7448,7 +7573,7 @@ export function GameRoom() {
             ? handleExit
             : undefined
         }
-        maxWidth={520}
+        maxWidth={isPhoneLandscape ? 720 : 520}
       >
         {renderSharedResultSummary()}
       </Modal>
@@ -8056,6 +8181,29 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
     gap: urTheme.spacing.md,
     flexShrink: 0,
+  },
+  landscapeColumn: {
+    flexShrink: 0,
+    alignItems: 'center',
+    gap: urTheme.spacing.sm,
+  },
+  landscapeBoard: {
+    justifyContent: 'center',
+  },
+  landscapeDice: {
+    width: PHONE_LANDSCAPE_DICE_WIDTH,
+    height: 62,
+  },
+  landscapeActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: urTheme.spacing.md,
+  },
+  landscapeObjectiveBanner: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
   },
   webDiceSideColumn: {
     gap: 0,

@@ -14,6 +14,8 @@ interface MatchMessageBarProps {
   announcement?: string | null;
   bottomInset?: number;
   isNarrow: boolean;
+  /** Keeps the bar inside a side column this wide. */
+  columnWidth?: number;
 }
 
 export const MatchMessageBar: React.FC<MatchMessageBarProps> = ({
@@ -23,6 +25,7 @@ export const MatchMessageBar: React.FC<MatchMessageBarProps> = ({
   announcement,
   bottomInset = 0,
   isNarrow,
+  columnWidth,
 }) => {
   const spoken = announcement ?? text;
 
@@ -35,7 +38,12 @@ export const MatchMessageBar: React.FC<MatchMessageBarProps> = ({
   return (
     <View
       pointerEvents="none"
-      style={[styles.wrap, isNarrow ? styles.wrapNarrow : styles.wrapWide, { bottom: bottomInset + 14 }]}
+      style={[
+        styles.wrap,
+        isNarrow ? styles.wrapNarrow : styles.wrapWide,
+        { bottom: bottomInset + (columnWidth ? 6 : 14) },
+        columnWidth ? { left: 6, width: columnWidth - 6 } : null,
+      ]}
     >
       <Text accessibilityLiveRegion="polite" style={styles.spokenOnly}>
         {spoken}

@@ -216,7 +216,7 @@ export const PieceRail: React.FC<PieceRailProps> = ({
   const glow = useSharedValue(active ? 0.5 : 0);
   const [railMainAxisSize, setRailMainAxisSize] = useState(0);
   const [railSize, setRailSize] = useState<RailSize>({ width: 0, height: 0 });
-  const isMobile = width < 760;
+  const isMobile = width < 760 || (width > height && height < 500);
   const isMobileWeb = Platform.OS === 'web' && isMobile;
   const isVertical = orientation === 'vertical';
   const isMobileWebVerticalRail = isVertical && isMobileWeb;

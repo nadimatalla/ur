@@ -158,6 +158,10 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidth = 380,
 }) => {
   const { width, height } = useWindowDimensions();
+  const [scroll, setScroll] = React.useState({ content: 0, offset: 0, view: 0 });
+  const hasMoreBelow = scroll.view > 0 && scroll.content - scroll.offset - scroll.view > 8;
+  // A phone held sideways: buttons sit side by side to leave room for the text.
+  const isShort = width > height && height < 500;
   const isMobileWeb = Platform.OS === 'web' && width < 760;
   const resolvedMaxWidth = Math.min(maxWidth, Math.max(280, width - (isMobileWeb ? 20 : 32)));
   const resolvedMaxHeight = Math.max(
@@ -179,6 +183,16 @@ export const Modal: React.FC<ModalProps> = ({
           alwaysBounceVertical={false}
           bounces={false}
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={50}
+          onContentSizeChange={(_, content) => setScroll((current) => ({ ...current, content }))}
+          onLayout={(event) => {
+            const view = event.nativeEvent.layout.height;
+            setScroll((current) => ({ ...current, view }));
+          }}
+          onScroll={(event) => {
+            const offset = event.nativeEvent.contentOffset.y;
+            setScroll((current) => ({ ...current, offset }));
+          }}
         >
           <View style={styles.contentStack}>
             <Text style={styles.title}>{title}</Text>
@@ -186,17 +200,24 @@ export const Modal: React.FC<ModalProps> = ({
             {children}
           </View>
         </ScrollView>
+        {hasMoreBelow ? (
+          <Text aria-hidden style={styles.moreBelow}>
+            Scroll for more ▾
+          </Text>
+        ) : null}
 
         {actionLabel && onAction ? (
-          <View style={styles.buttonWrap}>
-            <Button title={actionLabel} onPress={onAction} loading={actionLoading} />
+          <View style={[styles.buttonWrap, isShort && styles.buttonRow]}>
+            <View style={isShort && styles.buttonCell}>
+              <Button title={actionLabel} onPress={onAction} loading={actionLoading} />
+            </View>
             {middleActionLabel && onMiddleAction ? (
-              <View style={styles.secondaryButtonWrap}>
+              <View style={isShort ? styles.buttonCell : styles.secondaryButtonWrap}>
                 <Button title={middleActionLabel} onPress={onMiddleAction} variant="secondary" />
               </View>
             ) : null}
             {secondaryActionLabel && onSecondaryAction ? (
-              <View style={styles.secondaryButtonWrap}>
+              <View style={isShort ? styles.buttonCell : styles.secondaryButtonWrap}>
                 <Button
                   title={secondaryActionLabel}
                   onPress={onSecondaryAction}
@@ -302,6 +323,13 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: urTheme.spacing.sm,
   },
+  moreBelow: {
+    color: urTextColors.titleOnScene,
+    fontFamily: HOME_FREDOKA_FONT_FAMILY,
+    fontSize: 12,
+    lineHeight: 16,
+    marginVertical: 4,
+  },
   messageWrap: {
     alignSelf: 'stretch',
     marginBottom: urTheme.spacing.lg,
@@ -360,6 +388,13 @@ const styles = StyleSheet.create({
   buttonWrap: {
     width: '100%',
     marginTop: urTheme.spacing.md,
+  },
+  buttonRow: {
+    flexDirection: 'row',
+    gap: urTheme.spacing.sm,
+  },
+  buttonCell: {
+    flex: 1,
   },
   secondaryButtonWrap: {
     width: '100%',

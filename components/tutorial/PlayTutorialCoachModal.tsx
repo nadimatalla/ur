@@ -41,9 +41,9 @@ export const PlayTutorialCoachModal: React.FC<PlayTutorialCoachModalProps> = ({
 }) => {
   const { width, height } = useWindowDimensions();
   const isMobileWeb = Platform.OS === 'web' && width < 760;
-  const isSidePlacement = placement === 'side' && width >= 760;
+  const isSidePlacement = placement === 'side' && (width >= 760 || width > height);
   const isBelowBoard = showsBoard && !isSidePlacement;
-  const sheetWidth = isSidePlacement ? Math.min(390, Math.max(300, Math.round(width * 0.34))) : 440;
+  const sheetWidth = isSidePlacement ? Math.min(390, Math.max(height < 500 ? 230 : 300, Math.round(width * 0.34))) : 440;
   const resolvedMaxHeight = Math.max(
     280,
     Math.min(height - (isMobileWeb ? 20 : 32), Math.round(height * (isMobileWeb ? 0.9 : 0.84))),
