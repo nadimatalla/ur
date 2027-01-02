@@ -1,74 +1,143 @@
-import { urTheme, urTextures, urTypography } from '@/constants/urTheme';
-import React, { useEffect } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
-import Animated, {
-  Easing,
-  cancelAnimation,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
+import { textShadow } from '@/constants/styleEffects';
+import { urTheme, urTypography } from '@/constants/urTheme';
+import { HourglassTimer } from '@/components/timer/HourglassTimer';
+import { useFonts } from 'expo-font';
+import React, { useEffect, useMemo, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+
+const MATCH_CUE_FONT_FAMILY = 'CinzelDecorativeBold';
 
 interface GameStageHUDProps {
   isMyTurn: boolean;
   canRoll: boolean;
   phase: 'rolling' | 'moving' | 'ended';
+  compact?: boolean;
+  layout?: 'stacked' | 'inline';
+  timerDurationMs?: number;
+  timerRemainingMs?: number;
+  timerProgress?: number;
+  timerIsRunning?: boolean;
+  timerKey?: number | string;
+  timerWarningThreshold?: number;
+  timerSize?: number;
+  countdownFontSize?: number;
+  countdownLineHeight?: number;
 }
 
-export const GameStageHUD: React.FC<GameStageHUDProps> = ({ isMyTurn, canRoll, phase }) => {
-  const turnGlow = useSharedValue(isMyTurn ? 0.75 : 0.2);
-  const turnSweep = useSharedValue(0);
+export const GameStageHUD: React.FC<GameStageHUDProps> = ({
+  compact = false,
+  layout = 'stacked',
+  timerDurationMs,
+  timerRemainingMs,
+  timerProgress,
+  timerIsRunning = true,
+  timerKey,
+  timerWarningThreshold,
+  timerSize,
+  countdownFontSize,
+  countdownLineHeight,
+}) => {
+  const [ancientFontLoaded] = useFonts({
+    [MATCH_CUE_FONT_FAMILY]: require('../../assets/fonts/CinzelDecorative-Bold.ttf'),
+  });
+  const [localElapsedMs, setLocalElapsedMs] = useState(0);
+  const isInline = layout === 'inline';
 
   useEffect(() => {
-    if (isMyTurn) {
-      turnGlow.value = withRepeat(
-        withSequence(
-          withTiming(0.95, { duration: 680, easing: Easing.inOut(Easing.quad) }),
-          withTiming(0.35, { duration: 680, easing: Easing.inOut(Easing.quad) }),
-        ),
-        -1,
-        true,
-      );
-      turnSweep.value = 1;
-      turnSweep.value = withTiming(0, { duration: 560, easing: Easing.out(Easing.cubic) });
+    setLocalElapsedMs(0);
+
+    if (!timerDurationMs || !timerIsRunning || typeof timerRemainingMs === 'number' || typeof timerProgress === 'number') {
       return;
     }
 
-    cancelAnimation(turnGlow);
-    turnGlow.value = withTiming(0.2, { duration: 220 });
-  }, [isMyTurn, turnGlow, turnSweep]);
+    const startedAt = Date.now();
+    const intervalId = setInterval(() => {
+      setLocalElapsedMs(Math.min(Date.now() - startedAt, timerDurationMs));
+    }, 200);
 
-  const turnGlowStyle = useAnimatedStyle(() => ({
-    opacity: turnGlow.value,
-    transform: [{ scale: 0.95 + turnGlow.value * 0.1 }],
-  }));
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [timerDurationMs, timerIsRunning, timerKey, timerProgress, timerRemainingMs]);
 
-  const turnSweepStyle = useAnimatedStyle(() => ({
-    opacity: turnSweep.value * 0.7,
-    transform: [{ translateX: (1 - turnSweep.value) * 220 - 110 }],
-  }));
+  const resolvedRemainingMs = useMemo(() => {
+    if (!timerDurationMs) {
+      return null;
+    }
 
-  const hint = canRoll
-    ? 'Cast the dice to advance'
-    : phase === 'moving'
-      ? 'Select a glowing destination'
-      : phase === 'ended'
-        ? 'Match complete'
-        : 'Awaiting move';
+    if (typeof timerRemainingMs === 'number') {
+      return Math.max(0, timerRemainingMs);
+    }
+
+    if (typeof timerProgress === 'number') {
+      return Math.max(0, Math.round(timerDurationMs * (1 - timerProgress)));
+    }
+
+    return Math.max(0, timerDurationMs - localElapsedMs);
+  }, [localElapsedMs, timerDurationMs, timerProgress, timerRemainingMs]);
+
+  const countdownSeconds = resolvedRemainingMs === null ? null : Math.max(0, Math.ceil(resolvedRemainingMs / 1000));
+  const countdownFontFamily = ancientFontLoaded ? MATCH_CUE_FONT_FAMILY : urTypography.title.fontFamily;
+  const resolvedTimerSize = timerSize ?? (compact ? (isInline ? 30 : 34) : 40);
+  const resolvedInlineCountdownLineHeight = countdownLineHeight ?? resolvedTimerSize;
+  const resolvedInlineCountdownFontSize = countdownFontSize ?? Math.max(26, resolvedInlineCountdownLineHeight - 2);
+  const resolvedCountdownFontSize = isInline ? resolvedInlineCountdownFontSize : compact ? 18 : 21;
+  const countdownSlotWidth = Math.max(compact ? 48 : 54, Math.ceil(resolvedCountdownFontSize * 1.7));
+  const inlineCountdownTextStyle = isInline
+    ? {
+      color: urTheme.colors.ivory,
+      fontSize: resolvedInlineCountdownFontSize,
+      lineHeight: resolvedInlineCountdownLineHeight,
+    }
+    : null;
 
   return (
-    <View style={styles.wrap}>
-      <Image source={urTextures.lapisMosaic} resizeMode="cover" style={styles.texture} />
-      <View style={styles.topEdgeHighlight} />
-      <View style={styles.innerBevel} />
-      <Animated.View style={[styles.turnSweep, turnSweepStyle]} />
-      <Animated.View style={[styles.turnOrb, turnGlowStyle]} />
-      <View style={styles.textWrap}>
-        <Text style={styles.turnTitle}>{isMyTurn ? 'Your Turn' : 'Opponent Turn'}</Text>
-        <Text style={styles.turnHint}>{hint}</Text>
-      </View>
+    <View style={[styles.wrap, compact && styles.compactWrap, isInline && styles.inlineWrap]}>
+      {timerDurationMs ? (
+        <View
+          style={[
+            styles.timerWrap,
+            compact ? styles.compactTimerWrap : styles.regularTimerWrap,
+            isInline && styles.inlineTimerWrap,
+          ]}
+        >
+          <View style={[styles.timerStack, isInline && styles.inlineTimerStack]}>
+            <HourglassTimer
+              key={timerKey}
+              durationMs={timerDurationMs}
+              remainingMs={resolvedRemainingMs ?? undefined}
+              progress={timerProgress}
+              isRunning={timerIsRunning}
+              warningThreshold={timerWarningThreshold}
+              size={resolvedTimerSize}
+            />
+            {countdownSeconds !== null ? (
+              <View
+                testID="game-stage-hud-countdown-slot"
+                style={[
+                  styles.countdownSlot,
+                  compact && styles.compactCountdownSlot,
+                  isInline && styles.inlineCountdownSlot,
+                  { width: countdownSlotWidth },
+                ]}
+              >
+                <Text
+                  testID="game-stage-hud-countdown"
+                  style={[
+                    styles.timerCountdown,
+                    compact && styles.compactTimerCountdown,
+                    isInline && styles.inlineTimerCountdown,
+                    inlineCountdownTextStyle,
+                    { fontFamily: countdownFontFamily },
+                  ]}
+                >
+                  {countdownSeconds}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 };
@@ -76,71 +145,69 @@ export const GameStageHUD: React.FC<GameStageHUDProps> = ({ isMyTurn, canRoll, p
 const styles = StyleSheet.create({
   wrap: {
     width: '100%',
-    minHeight: 67,
-    borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(15, 20, 29, 0.78)',
-    borderWidth: 1,
-    borderColor: 'rgba(200, 152, 30, 0.72)',
-    paddingVertical: 12,
-    paddingHorizontal: urTheme.spacing.md,
+    alignItems: 'flex-start',
+  },
+  compactWrap: {
+    alignItems: 'flex-start',
+  },
+  inlineWrap: {
+    width: 'auto',
+    alignItems: 'center',
+  },
+  timerWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    paddingHorizontal: 0,
+  },
+  regularTimerWrap: {
+    paddingVertical: urTheme.spacing.sm,
+  },
+  compactTimerWrap: {
+    paddingVertical: urTheme.spacing.xs,
+  },
+  inlineTimerWrap: {
+    paddingVertical: 0,
+  },
+  timerStack: {
     flexDirection: 'row',
     alignItems: 'center',
-    overflow: 'hidden',
+    gap: urTheme.spacing.sm,
   },
-  texture: {
-    ...StyleSheet.absoluteFillObject,
-    opacity: 0.22,
+  inlineTimerStack: {
+    justifyContent: 'center',
+    gap: urTheme.spacing.md,
   },
-  topEdgeHighlight: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '45%',
-    backgroundColor: 'rgba(245, 224, 182, 0.1)',
+  countdownSlot: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  innerBevel: {
-    ...StyleSheet.absoluteFillObject,
-    margin: 4,
-    borderRadius: urTheme.radii.pill,
-    borderWidth: 1,
-    borderColor: 'rgba(242, 221, 182, 0.2)',
+  compactCountdownSlot: {
+    width: 48,
   },
-  turnSweep: {
-    position: 'absolute',
-    left: -100,
-    top: 0,
-    bottom: 0,
-    width: 100,
-    backgroundColor: 'rgba(200, 152, 30, 0.20)',
+  inlineCountdownSlot: {
+    width: 56,
   },
-  turnOrb: {
-    width: 14,
-    height: 14,
-    borderRadius: urTheme.radii.pill,
-    backgroundColor: '#C89820',
-    shadowColor: '#C89820',
-    shadowOpacity: 0.82,
-    shadowRadius: 7,
-    elevation: 6,
+  timerCountdown: {
+    ...urTypography.title,
+    color: urTheme.colors.gold,
+    fontSize: 21,
+    lineHeight: 24,
+    letterSpacing: 0.7,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+    ...textShadow({
+      color: '#050403',
+      offset: { width: 0, height: 1 },
+      blurRadius: 2,
+    }),
   },
-  textWrap: {
-    marginLeft: urTheme.spacing.sm,
-    flex: 1,
-    minWidth: 0,
+  compactTimerCountdown: {
+    fontSize: 18,
+    lineHeight: 20,
   },
-  turnTitle: {
-    ...urTypography.label,
-    color: urTheme.colors.ivory,
-    fontSize: 12,
-    letterSpacing: 1.15,
-    flexShrink: 1,
-  },
-  turnHint: {
-    color: 'rgba(235, 220, 193, 0.84)',
-    fontSize: 11,
-    lineHeight: 13,
-    marginTop: 1,
-    flexShrink: 1,
+  inlineTimerCountdown: {
+    textAlign: 'center',
   },
 });

@@ -1,8 +1,9 @@
 import { urTheme } from '@/constants/urTheme';
 import { PlayerColor } from '@/logic/types';
+import { useCosmeticTheme } from '@/src/store/CosmeticThemeContext';
+import { getPieceImageSources } from '@/src/cosmetics/pieceAssets';
 import React, { useEffect, useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
-import Svg, { Circle as SvgCircle } from 'react-native-svg';
+import { Image, StyleSheet, View } from 'react-native';
 import Animated, {
   Extrapolation,
   Easing,
@@ -16,59 +17,101 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+// Cosmetic preview regression checklist:
+// - Default light piece art remains assets/pieces/piece_light.png with no tintColor.
+// - Default dark piece art remains assets/pieces/piece_dark.png with no tintColor.
+// - Reserve pieces keep using the owning color's default PNG art.
+// - Cosmetic piece previews swap piece PNG sources; they do not apply tint, outline, or color treatments.
+type PieceVariant = 'light' | 'dark' | 'reserve';
+type PieceHighlightTone = 'gold' | 'deepBlue';
+
 interface PieceProps {
   color: PlayerColor;
+  cosmeticPlayerColor?: PlayerColor | null;
   highlight?: boolean;
+  highlightTone?: PieceHighlightTone;
+  invalidSelectionToken?: number;
+  opacity?: number;
   size?: 'sm' | 'md' | 'lg';
-  variant?: 'light' | 'dark' | 'reserve';
+  pixelSize?: number;
+  artScale?: number;
+  artOffsetX?: number;
+  artOffsetY?: number;
+  variant?: PieceVariant;
   state?: 'idle' | 'active' | 'captured';
 }
 
-const InlayPattern: React.FC<{ size: number; color: string }> = ({ size, color }) => {
-  const cx = size / 2;
-  const cy = size / 2;
-  const r = size * 0.3;
-  const dotR = size * 0.055;
-  const angles = [0, 60, 120, 180, 240, 300];
+const arePiecePropsEqual = (prev: PieceProps, next: PieceProps): boolean =>
+  prev.color === next.color &&
+  prev.cosmeticPlayerColor === next.cosmeticPlayerColor &&
+  prev.highlight === next.highlight &&
+  prev.highlightTone === next.highlightTone &&
+  prev.invalidSelectionToken === next.invalidSelectionToken &&
+  prev.opacity === next.opacity &&
+  prev.size === next.size &&
+  prev.pixelSize === next.pixelSize &&
+  prev.artScale === next.artScale &&
+  prev.artOffsetX === next.artOffsetX &&
+  prev.artOffsetY === next.artOffsetY &&
+  prev.variant === next.variant &&
+  prev.state === next.state;
 
-  return (
-    <Svg
-      width={size}
-      height={size}
-      viewBox={`0 0 ${size} ${size}`}
-      style={{ position: 'absolute' }}
-      pointerEvents="none"
-    >
-      {angles.map((angle, i) => {
-        const rad = (angle * Math.PI) / 180;
-        return (
-          <SvgCircle
-            key={i}
-            cx={cx + Math.cos(rad) * r}
-            cy={cy + Math.sin(rad) * r}
-            r={dotR}
-            fill={color}
-            opacity={0.85}
-          />
-        );
-      })}
-      <SvgCircle cx={cx} cy={cy} r={dotR} fill={color} opacity={0.9} />
-    </Svg>
-  );
-};
+const PIECE_SIZE_PRESETS = {
+  sm: 34,
+  md: 38,
+  lg: 46,
+} as const;
 
-export const Piece: React.FC<PieceProps> = ({
+// The visible token body occupies about 62.5% of the exported PNG frame.
+export const PIECE_ART_VISIBLE_COVERAGE = 0.625;
+// Match the current dark token center so every token lands on the same gameplay point.
+export const PIECE_ART_VISUAL_CENTER_OFFSET_Y_RATIO = -0.031;
+const PIECE_ART_VISUAL_CENTER_OFFSET_Y_RATIOS = {
+  light: PIECE_ART_VISUAL_CENTER_OFFSET_Y_RATIO,
+  dark: PIECE_ART_VISUAL_CENTER_OFFSET_Y_RATIO,
+} as const;
+
+const PieceComponent: React.FC<PieceProps> = ({
   color,
   highlight = false,
+  highlightTone = 'gold',
+  invalidSelectionToken = 0,
+  opacity = 1,
   size = 'md',
+  pixelSize,
+  cosmeticPlayerColor,
+  artScale = 1,
+  artOffsetX = 0,
+  artOffsetY = 0,
   variant,
   state = 'idle',
 }) => {
+  const { pieceImageSources } = useCosmeticTheme();
+  const defaultPieceImageSources = useMemo(() => getPieceImageSources(), []);
   const intro = useSharedValue(0.9);
   const glowPulse = useSharedValue(0);
   const motion = useSharedValue(0);
+  const rejectionOffset = useSharedValue(0);
+  const rejectionTwist = useSharedValue(0);
 
-  const resolvedVariant = variant ?? color;
+  const resolvedVariant: PieceVariant = variant ?? color;
+  const sourcePool = cosmeticPlayerColor == null || cosmeticPlayerColor === color
+    ? pieceImageSources
+    : defaultPieceImageSources;
+  const resolvedSource = useMemo(() => {
+    if (resolvedVariant === 'reserve') {
+      return color === 'dark' ? sourcePool.reserveDark : sourcePool.reserveLight;
+    }
+
+    return resolvedVariant === 'dark' ? sourcePool.dark : sourcePool.light;
+  }, [
+    color,
+    resolvedVariant,
+    sourcePool.dark,
+    sourcePool.light,
+    sourcePool.reserveDark,
+    sourcePool.reserveLight,
+  ]);
 
   useEffect(() => {
     intro.value = withSpring(1, urTheme.motion.spring.game);
@@ -116,154 +159,202 @@ export const Piece: React.FC<PieceProps> = ({
     motion.value = withTiming(0, { duration: urTheme.motion.duration.fast });
   }, [motion, state]);
 
+  useEffect(() => {
+    cancelAnimation(rejectionOffset);
+    cancelAnimation(rejectionTwist);
+    rejectionOffset.value = 0;
+    rejectionTwist.value = 0;
+
+    if (invalidSelectionToken <= 0) {
+      return;
+    }
+
+    rejectionOffset.value = withSequence(
+      withTiming(-6, { duration: 46, easing: Easing.out(Easing.quad) }),
+      withTiming(5, { duration: 58, easing: Easing.inOut(Easing.quad) }),
+      withTiming(-4, { duration: 52, easing: Easing.inOut(Easing.quad) }),
+      withTiming(3, { duration: 48, easing: Easing.inOut(Easing.quad) }),
+      withTiming(0, { duration: 56, easing: Easing.out(Easing.quad) }),
+    );
+    rejectionTwist.value = withSequence(
+      withTiming(-0.04, { duration: 46, easing: Easing.out(Easing.quad) }),
+      withTiming(0.035, { duration: 58, easing: Easing.inOut(Easing.quad) }),
+      withTiming(-0.024, { duration: 52, easing: Easing.inOut(Easing.quad) }),
+      withTiming(0.016, { duration: 48, easing: Easing.inOut(Easing.quad) }),
+      withTiming(0, { duration: 56, easing: Easing.out(Easing.quad) }),
+    );
+  }, [invalidSelectionToken, rejectionOffset, rejectionTwist]);
+
   const sizePx = useMemo(() => {
-    if (size === 'sm') return 34;
-    if (size === 'lg') return 46;
-    return 38;
-  }, [size]);
+    // Gameplay geometry can pass an exact pixel size; presets remain as fallback for rails/cues.
+    if (typeof pixelSize === 'number' && Number.isFinite(pixelSize) && pixelSize > 0) {
+      return pixelSize;
+    }
+    return PIECE_SIZE_PRESETS[size];
+  }, [pixelSize, size]);
+
+  const artSizePx = useMemo(() => Math.max(1, sizePx * artScale), [artScale, sizePx]);
+  const resolvedArtSourceVariant = resolvedVariant === 'reserve' ? color : resolvedVariant;
+  const resolvedArtOffsetY = useMemo(
+    () =>
+      artOffsetY +
+      artSizePx * (PIECE_ART_VISUAL_CENTER_OFFSET_Y_RATIOS[resolvedArtSourceVariant] ?? 0),
+    [artOffsetY, artSizePx, resolvedArtSourceVariant],
+  );
+  const glowSizes = useMemo(
+    () =>
+      highlightTone === 'deepBlue'
+        ? {
+            outer: Math.max(1, Math.round(sizePx * 1.18)),
+            middle: Math.max(1, Math.round(sizePx * 0.94)),
+            inner: Math.max(1, Math.round(sizePx * 0.74)),
+          }
+        : {
+            outer: Math.max(1, Math.round(sizePx * 0.82)),
+            middle: Math.max(1, Math.round(sizePx * 0.74)),
+            inner: Math.max(1, Math.round(sizePx * 0.68)),
+          },
+    [highlightTone, sizePx],
+  );
 
   const pieceStyle = useAnimatedStyle(() => ({
     transform: [
-      { scale: intro.value * interpolate(motion.value, [0, 1], [1, 1.08], Extrapolation.CLAMP) },
-      { translateY: interpolate(motion.value, [0, 1], [0, -2], Extrapolation.CLAMP) },
+      { translateX: rejectionOffset.value },
+      { rotateZ: `${rejectionTwist.value}rad` },
+      { scale: intro.value * interpolate(motion.value, [0, 1], [1, 1.045], Extrapolation.CLAMP) },
+      { translateY: interpolate(motion.value, [0, 1], [0, -1], Extrapolation.CLAMP) },
     ],
     opacity: state === 'captured' ? interpolate(motion.value, [0, 1], [1, 0.35], Extrapolation.CLAMP) : 1,
   }));
 
   const glowStyle = useAnimatedStyle(() => ({
-    opacity: glowPulse.value * 0.9,
-    transform: [{ scale: 0.95 + glowPulse.value * 0.2 }],
+    opacity: highlightTone === 'deepBlue' ? 0.38 + glowPulse.value * 0.34 : glowPulse.value * 0.9,
+    transform: [{ scale: 0.96 + glowPulse.value * (highlightTone === 'deepBlue' ? 0.08 : 0.2) }],
   }));
 
-  const palette =
-    resolvedVariant === 'light'
-      ? { ...urTheme.playerPalette.light, specular: 'rgba(255,244,232,0.44)' }
-      : resolvedVariant === 'dark'
-        ? { ...urTheme.playerPalette.dark, specular: 'rgba(140,190,255,0.32)' }
+  const outerGlowStyle = useAnimatedStyle(() => ({
+    opacity: highlightTone === 'deepBlue' ? 0.22 + glowPulse.value * 0.22 : glowPulse.value * 0.38,
+    transform: [{ scale: 0.98 + glowPulse.value * (highlightTone === 'deepBlue' ? 0.12 : 0.16) }],
+  }));
+
+  const highlightPalette = useMemo(
+    () =>
+      highlightTone === 'deepBlue'
+        ? {
+            outerBackgroundColor: 'rgba(10, 28, 92, 0.16)',
+            middleBackgroundColor: 'rgba(16, 42, 116, 0.26)',
+            innerBackgroundColor: 'rgba(18, 56, 146, 0.22)',
+            borderColor: 'rgba(54, 108, 224, 0.9)',
+            shadowColor: 'rgba(46, 96, 214, 0.95)',
+          }
         : {
-            shell: '#B27830',
-            rim: '#F1C270',
-            core: '#D39440',
-            center: '#F7E1B8',
-            inlay: '#FFF4E8',
-            shadow: '#06070A',
-            specular: 'rgba(255, 244, 219, 0.6)',
-          };
+            outerBackgroundColor: 'rgba(240, 192, 64, 0.14)',
+            middleBackgroundColor: 'rgba(240, 192, 64, 0.18)',
+            innerBackgroundColor: 'rgba(240, 192, 64, 0.18)',
+            borderColor: 'rgba(246, 212, 138, 0.9)',
+            shadowColor: 'rgba(240, 192, 64, 0.9)',
+          },
+    [highlightTone],
+  );
 
   return (
-    <Animated.View style={[styles.wrap, { width: sizePx, height: sizePx }, pieceStyle]}>
+    <Animated.View style={[styles.wrap, { width: sizePx, height: sizePx, opacity }, pieceStyle]}>
       {highlight && (
-        <Animated.View style={[styles.targetGlow, glowStyle, { width: sizePx + 8, height: sizePx + 8 }]} />
+        <>
+          <Animated.View
+            style={[
+              styles.outerGlow,
+              outerGlowStyle,
+              {
+                width: glowSizes.outer,
+                height: glowSizes.outer,
+                backgroundColor: highlightPalette.outerBackgroundColor,
+                shadowColor: highlightPalette.shadowColor,
+              },
+            ]}
+          />
+          <Animated.View
+            style={[
+              styles.targetGlow,
+              glowStyle,
+              {
+                width: glowSizes.middle,
+                height: glowSizes.middle,
+                backgroundColor: highlightPalette.middleBackgroundColor,
+                borderColor: highlightPalette.borderColor,
+                shadowColor: highlightPalette.shadowColor,
+              },
+            ]}
+          />
+          <Animated.View
+            style={[
+              styles.innerAura,
+              glowStyle,
+              {
+                width: glowSizes.inner,
+                height: glowSizes.inner,
+                backgroundColor: highlightPalette.innerBackgroundColor,
+              },
+            ]}
+          />
+        </>
       )}
 
-      <View style={[styles.baseShadow, { width: sizePx - 4, height: sizePx * 0.38 }]} />
-      <View
-        style={[
-          styles.base,
-          {
-            width: sizePx - 2,
-            height: sizePx - 2,
-            backgroundColor: palette.shell,
-            borderColor: palette.rim,
-            shadowColor: palette.shadow,
-          },
-        ]}
-      >
-        <View style={[styles.innerRim, { borderColor: 'rgba(241, 230, 208, 0.45)' }]} />
-        <View style={styles.topShine} />
-        <View style={styles.edgeShade} />
-        <View
+      <View style={[styles.artFrame, { width: sizePx, height: sizePx }]}>
+        <Image
+          source={resolvedSource}
+          resizeMode="contain"
           style={[
-            styles.core,
+            styles.artImage,
             {
-              width: sizePx * 0.5,
-              height: sizePx * 0.5,
-              backgroundColor: palette.core,
-              borderColor: palette.rim,
+              width: artSizePx,
+              height: artSizePx,
+              transform: [
+                { translateX: artOffsetX },
+                { translateY: resolvedArtOffsetY },
+              ],
             },
           ]}
-        >
-          <View style={[styles.coreCenter, { width: sizePx * 0.22, height: sizePx * 0.22, backgroundColor: palette.center }]} />
-        </View>
-        <View style={[styles.specular, { width: sizePx * 0.3, height: sizePx * 0.18, backgroundColor: palette.specular }]} />
-        <View style={[styles.inlayWrap, { width: sizePx * 0.72, height: sizePx * 0.72 }]}>
-          <InlayPattern size={sizePx * 0.72} color={palette.inlay} />
-        </View>
+        />
       </View>
     </Animated.View>
   );
 };
+
+export const Piece = React.memo(PieceComponent, arePiecePropsEqual);
+Piece.displayName = 'Piece';
 
 const styles = StyleSheet.create({
   wrap: {
     alignItems: 'center',
     justifyContent: 'center',
   },
+  outerGlow: {
+    position: 'absolute',
+    borderRadius: 999,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.22,
+    shadowRadius: 16,
+    elevation: 8,
+  },
   targetGlow: {
     position: 'absolute',
     borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(240, 192, 64, 0.28)',
+    borderWidth: 1.6,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.42,
+    shadowRadius: 12,
+    elevation: 7,
   },
-  baseShadow: {
+  innerAura: {
     position: 'absolute',
-    bottom: 2,
-    borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(5, 8, 11, 0.34)',
+    borderRadius: 999,
   },
-  base: {
-    borderRadius: urTheme.radii.pill,
-    borderWidth: 2.4,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.48,
-    shadowRadius: 6,
-    elevation: 6,
-  },
-  innerRim: {
-    ...StyleSheet.absoluteFillObject,
-    margin: 2.4,
-    borderRadius: urTheme.radii.pill,
-    borderWidth: 0.8,
-  },
-  topShine: {
-    position: 'absolute',
-    top: 1,
-    left: 4,
-    right: 4,
-    height: '52%',
-    borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(255, 248, 220, 0.26)',
-  },
-  edgeShade: {
-    position: 'absolute',
-    left: 3,
-    right: 3,
-    bottom: 1,
-    height: '36%',
-    borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(0, 0, 0, 0.16)',
-  },
-  core: {
-    borderRadius: urTheme.radii.pill,
-    borderWidth: 1,
+  artFrame: {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  coreCenter: {
-    borderRadius: urTheme.radii.pill,
-    opacity: 0.9,
-  },
-  specular: {
-    position: 'absolute',
-    top: 4,
-    left: 6,
-    borderRadius: urTheme.radii.pill,
-    transform: [{ rotate: '-24deg' }],
-  },
-  inlayWrap: {
-    position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
+  artImage: {
+    opacity: 0.98,
   },
 });

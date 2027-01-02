@@ -1,8 +1,10 @@
+import { boxShadow } from '@/constants/styleEffects';
 import { urTheme, urTextures } from '@/constants/urTheme';
 import { isRosette, isWarZone } from '@/logic/constants';
 import { PlayerColor } from '@/logic/types';
-import React, { useEffect, useMemo, useRef } from 'react';
-import { Image, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { useCosmeticTheme } from '@/src/store/CosmeticThemeContext';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Ellipse, G, Polygon } from 'react-native-svg';
 import Animated, {
   Easing,
@@ -15,17 +17,77 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Piece } from './Piece';
 
+// Cosmetic preview regression checklist:
+// - Default normal tile formula: rgb(210 + seed*4, 187 + floor(seed*4/2), 147 + floor(seed*4/3)).
+// - Default rosette formula: rgb(176 + seed*4, 130 + floor(seed*4/2), 74 + floor(seed*4/3)).
+// - Default war formula: rgb(154 + seed*4, 106 + floor(seed*4/2), 66 + floor(seed*4/3)).
+// - Default border colors stay rgba(246, 214, 151, 0.38) for rosettes and rgba(90, 63, 39, 0.28) otherwise.
+// - Cosmetic tile previews swap tile PNG sources; they do not apply tint, outline, or color treatments.
 interface TileProps {
   row: number;
   col: number;
   cellSize?: number;
+  cellHeight?: number;
+  piecePixelSize?: number;
+  pieceOffsetX?: number;
+  pieceOffsetY?: number;
+  pieceArtScale?: number;
+  pieceArtOffsetX?: number;
+  pieceArtOffsetY?: number;
   piece?: { id: string; color: PlayerColor };
+  pieceOpacity?: number;
+  pieceHighlight?: boolean;
+  pieceHighlightTone?: 'gold' | 'deepBlue';
+  pieceInvalidSelectionToken?: number;
   isValidTarget?: boolean;
   isSelectedPiece?: boolean;
   isInteractive?: boolean;
-  onPress?: () => void;
+  onPress?: (row: number, col: number) => void;
+  onHoverIn?: (row: number, col: number) => void;
+  onHoverOut?: (row: number, col: number) => void;
   highlightMode?: 'subtle' | 'theatrical';
+  skin?: 'default' | 'transparent';
 }
+
+const areTilePiecesEqual = (
+  first: TileProps['piece'],
+  second: TileProps['piece'],
+): boolean => {
+  if (!first && !second) {
+    return true;
+  }
+
+  if (!first || !second) {
+    return false;
+  }
+
+  return first.id === second.id && first.color === second.color;
+};
+
+const areTilePropsEqual = (prev: TileProps, next: TileProps): boolean =>
+  prev.row === next.row &&
+  prev.col === next.col &&
+  prev.cellSize === next.cellSize &&
+  prev.cellHeight === next.cellHeight &&
+  prev.piecePixelSize === next.piecePixelSize &&
+  prev.pieceOffsetX === next.pieceOffsetX &&
+  prev.pieceOffsetY === next.pieceOffsetY &&
+  prev.pieceArtScale === next.pieceArtScale &&
+  prev.pieceArtOffsetX === next.pieceArtOffsetX &&
+  prev.pieceArtOffsetY === next.pieceArtOffsetY &&
+  prev.pieceOpacity === next.pieceOpacity &&
+  areTilePiecesEqual(prev.piece, next.piece) &&
+  prev.pieceHighlight === next.pieceHighlight &&
+  prev.pieceHighlightTone === next.pieceHighlightTone &&
+  prev.pieceInvalidSelectionToken === next.pieceInvalidSelectionToken &&
+  prev.isValidTarget === next.isValidTarget &&
+  prev.isSelectedPiece === next.isSelectedPiece &&
+  prev.isInteractive === next.isInteractive &&
+  prev.onPress === next.onPress &&
+  prev.onHoverIn === next.onHoverIn &&
+  prev.onHoverOut === next.onHoverOut &&
+  prev.highlightMode === next.highlightMode &&
+  prev.skin === next.skin;
 
 const RosetteArtwork: React.FC<{ size: number }> = ({ size }) => {
   const cx = size / 2;
@@ -122,17 +184,32 @@ const WarArtwork: React.FC<{ size: number }> = ({ size }) => {
   );
 };
 
-export const Tile: React.FC<TileProps> = ({
+const TileComponent: React.FC<TileProps> = ({
   row,
   col,
   cellSize = 44,
+  cellHeight,
+  piecePixelSize,
+  pieceOffsetX = 0,
+  pieceOffsetY = 0,
+  pieceArtScale = 1,
+  pieceArtOffsetX = 0,
+  pieceArtOffsetY = 0,
   piece,
+  pieceOpacity = 1,
+  pieceHighlight = false,
+  pieceHighlightTone = 'gold',
+  pieceInvalidSelectionToken = 0,
   isValidTarget = false,
   isSelectedPiece = false,
   isInteractive = false,
   onPress,
+  onHoverIn,
+  onHoverOut,
   highlightMode = 'theatrical',
+  skin = 'default',
 }) => {
+  const { tileImageSources, hasBoardTileAssetOverride } = useCosmeticTheme();
   const rosette = isRosette(row, col);
   const war = isWarZone(row, col);
   const pulse = useSharedValue(isValidTarget ? 1 : 0);
@@ -143,9 +220,42 @@ export const Tile: React.FC<TileProps> = ({
 
   const tileSeed = useMemo(() => (row * 13 + col * 7) % 5, [col, row]);
   const toneOffset = tileSeed * 4;
-  const cellRenderedSize = cellSize;
+  const cellRenderedWidth = cellSize;
+  const cellRenderedHeight = cellHeight ?? cellSize;
+  const cellRenderedSize = Math.min(cellRenderedWidth, cellRenderedHeight);
   const tileRadius = Math.max(3, Math.round(cellRenderedSize * 0.06));
   const innerInsetMargin = Math.max(1.5, Math.round(cellRenderedSize * 0.03));
+  const destinationGlowSize = useMemo(() => {
+    const baseSize =
+      typeof piecePixelSize === 'number' && Number.isFinite(piecePixelSize) && piecePixelSize > 0
+        ? piecePixelSize
+        : Math.max(14, Math.round(cellRenderedSize * 0.74));
+    // Additional 15% reduction from the prior 0.8x size target.
+    return Math.max(10, Math.round(baseSize * 0.68));
+  }, [cellRenderedSize, piecePixelSize]);
+
+  const tileStyle = ({ pressed }: { pressed: boolean }) => [
+    styles.tileBase,
+    skin === 'transparent'
+      ? [
+          styles.transparentTile,
+          {
+            borderRadius: tileRadius,
+          },
+        ]
+      : [
+          styles.tileSurface,
+          {
+            backgroundColor: baseBackground,
+            borderColor,
+            borderWidth: rosette ? 1.8 : 1.1,
+            borderRadius: tileRadius,
+          },
+        ],
+    skin !== 'transparent' && isValidTarget && styles.validTile,
+    skin !== 'transparent' && isSelectedPiece && styles.selectedTile,
+    isInteractive && pressed && styles.tilePressed,
+  ];
 
   useEffect(() => {
     if (isValidTarget) {
@@ -234,106 +344,184 @@ export const Tile: React.FC<TileProps> = ({
     transform: [{ scale: 0.82 + rosetteBurst.value * 0.7 }],
   }));
 
-  const baseBackground = rosette
+  const defaultBaseBackground = rosette
     ? `rgb(${176 + toneOffset}, ${130 + Math.floor(toneOffset / 2)}, ${74 + Math.floor(toneOffset / 3)})`
     : war
       ? `rgb(${154 + toneOffset}, ${106 + Math.floor(toneOffset / 2)}, ${66 + Math.floor(toneOffset / 3)})`
       : `rgb(${210 + toneOffset}, ${187 + Math.floor(toneOffset / 2)}, ${147 + Math.floor(toneOffset / 3)})`;
-  const borderColor = rosette ? 'rgba(246, 214, 151, 0.38)' : 'rgba(90, 63, 39, 0.28)';
+  const defaultBorderColor = rosette ? 'rgba(246, 214, 151, 0.38)' : 'rgba(90, 63, 39, 0.28)';
+  const themedTileImageSource = rosette
+    ? tileImageSources.rosette
+    : war
+      ? tileImageSources.war
+      : tileImageSources.normal;
+  const baseBackground = defaultBaseBackground;
+  const borderColor = defaultBorderColor;
+  const handlePress = useCallback(() => {
+    onPress?.(row, col);
+  }, [col, onPress, row]);
+  const handleHoverIn = useCallback(() => {
+    onHoverIn?.(row, col);
+  }, [col, onHoverIn, row]);
+  const handleHoverOut = useCallback(() => {
+    onHoverOut?.(row, col);
+  }, [col, onHoverOut, row]);
 
   return (
-    <TouchableOpacity
-      onPress={onPress}
+    <Pressable
+      testID={`tile-touchable-${row}-${col}`}
+      onPress={handlePress}
+      onHoverIn={handleHoverIn}
+      onHoverOut={handleHoverOut}
       disabled={!isInteractive}
-      activeOpacity={0.92}
-      style={[
-        styles.tile,
-        {
-          backgroundColor: baseBackground,
-          borderColor,
-          borderWidth: rosette ? 1.8 : 1.1,
-          borderRadius: tileRadius,
-        },
-        isValidTarget && styles.validTile,
-        isSelectedPiece && styles.selectedTile,
-      ]}
+      style={tileStyle}
     >
-      <Image
-        source={urTextures.lapisMosaic}
-        resizeMode="cover"
-        style={[
-          styles.tileTexture,
-          styles.tileMottleTexture,
-          rosette && styles.rosetteTextureTint,
-          war && styles.warTextureTint,
-        ]}
-      />
-      <Image source={urTextures.wood} resizeMode="repeat" style={styles.tileTexture} />
-      {rosette && <RosetteArtwork size={cellRenderedSize} />}
-      {!rosette && war && <WarArtwork size={cellRenderedSize} />}
-      {!rosette && !war && <PipArtwork size={cellRenderedSize} />}
+      {skin !== 'transparent' && (
+        <>
+          {hasBoardTileAssetOverride ? (
+            <Image source={themedTileImageSource} resizeMode="cover" style={styles.tileAssetImage} />
+          ) : (
+            <>
+              <Image
+                source={urTextures.lapisMosaic}
+                resizeMode="cover"
+                style={[
+                  styles.tileTexture,
+                  styles.tileMottleTexture,
+                  rosette && styles.rosetteTextureTint,
+                  war && styles.warTextureTint,
+                ]}
+              />
+              <Image source={urTextures.wood} resizeMode="repeat" style={styles.tileTexture} />
+              {rosette && <RosetteArtwork size={cellRenderedSize} />}
+              {!rosette && war && <WarArtwork size={cellRenderedSize} />}
+              {!rosette && !war && <PipArtwork size={cellRenderedSize} />}
+            </>
+          )}
 
-      <View
-        style={[
-          styles.innerInset,
-          {
-            margin: innerInsetMargin,
-            borderRadius: Math.max(2, tileRadius - 2),
-          },
-          rosette && styles.rosetteInset,
-        ]}
-      />
-      <View style={[styles.topLeftBevel, { borderTopLeftRadius: tileRadius }]} />
-      <View style={[styles.bottomRightShade, { borderBottomRightRadius: tileRadius }]} />
-      <View style={styles.edgeHighlight} />
-      <View style={styles.lowerShade} />
-      <View style={styles.tileDust} />
+          <View
+            style={[
+              styles.innerInset,
+              {
+                margin: innerInsetMargin,
+                borderRadius: Math.max(2, tileRadius - 2),
+              },
+              rosette && styles.rosetteInset,
+            ]}
+          />
+          <View style={[styles.topLeftBevel, { borderTopLeftRadius: tileRadius }]} />
+          <View style={[styles.bottomRightShade, { borderBottomRightRadius: tileRadius }]} />
+          <View style={styles.edgeHighlight} />
+          <View style={styles.lowerShade} />
+          <View style={styles.tileDust} />
+        </>
+      )}
 
-      {isSelectedPiece && <Animated.View style={[styles.selectedRing, selectedPulseStyle]} />}
-      {isValidTarget && <Animated.View style={[styles.validRing, pulseStyle]} />}
-      {rosette && <Animated.View style={[styles.rosetteGlow, rosetteGlowStyle]} />}
-      {rosette && <Animated.View style={[styles.rosetteBurst, rosetteBurstStyle]} />}
-
-      {isValidTarget && !piece && <View style={styles.validDot} />}
+      {skin !== 'transparent' && isSelectedPiece && (
+        <Animated.View style={[styles.selectedRing, selectedPulseStyle]} />
+      )}
+      {isValidTarget && (
+        <Animated.View
+          style={[
+            styles.validDestinationGlow,
+            pulseStyle,
+            {
+              width: destinationGlowSize,
+              height: destinationGlowSize,
+              borderRadius: destinationGlowSize / 2,
+              left: (cellRenderedWidth - destinationGlowSize) / 2,
+              top: (cellRenderedHeight - destinationGlowSize) / 2,
+            },
+          ]}
+        />
+      )}
+      {skin !== 'transparent' && rosette && <Animated.View style={[styles.rosetteGlow, rosetteGlowStyle]} />}
+      {skin !== 'transparent' && rosette && <Animated.View style={[styles.rosetteBurst, rosetteBurstStyle]} />}
 
       {piece && (
-        <View style={styles.pieceWrap}>
-          <Piece color={piece.color} highlight={isValidTarget} state={isValidTarget ? 'active' : 'idle'} />
+        <View
+          style={[
+            styles.pieceWrap,
+            {
+              transform: [
+                { translateX: pieceOffsetX },
+                { translateY: pieceOffsetY },
+              ],
+              opacity: pieceOpacity,
+            },
+          ]}
+        >
+          <Piece
+            color={piece.color}
+            opacity={pieceOpacity}
+            pixelSize={piecePixelSize}
+            artScale={pieceArtScale}
+            artOffsetX={pieceArtOffsetX}
+            artOffsetY={pieceArtOffsetY}
+            highlight={pieceHighlight || isValidTarget || isSelectedPiece}
+            highlightTone={pieceHighlight ? pieceHighlightTone : 'gold'}
+            invalidSelectionToken={pieceInvalidSelectionToken}
+            state={pieceHighlight || isValidTarget || isSelectedPiece ? 'active' : 'idle'}
+          />
         </View>
       )}
-    </TouchableOpacity>
+    </Pressable>
   );
 };
 
+export const Tile = React.memo(TileComponent, areTilePropsEqual);
+Tile.displayName = 'Tile';
+
 const styles = StyleSheet.create({
-  tile: {
+  tileBase: {
     flex: 1,
     borderRadius: urTheme.radii.sm,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  tileSurface: {
     overflow: 'hidden',
-    shadowColor: '#140B06',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.16,
-    shadowRadius: 2,
-    elevation: 2,
+    ...boxShadow({
+      color: '#140B06',
+      opacity: 0.16,
+      offset: { width: 0, height: 1 },
+      blurRadius: 2,
+      elevation: 2,
+    }),
+  },
+  transparentTile: {
+    overflow: 'visible',
+    backgroundColor: 'transparent',
+    borderColor: 'transparent',
+    borderWidth: 0,
+  },
+  tilePressed: {
+    opacity: 0.92,
   },
   validTile: {
-    shadowColor: '#B8FFB3',
-    shadowOpacity: 0.22,
-    shadowRadius: 6,
-    elevation: 5,
+    ...boxShadow({
+      color: '#B8FFB3',
+      opacity: 0.22,
+      blurRadius: 6,
+      elevation: 5,
+    }),
   },
   selectedTile: {
     borderColor: 'rgba(240, 200, 104, 0.72)',
-    shadowColor: urTheme.colors.goldGlow,
-    shadowOpacity: 0.26,
-    shadowRadius: 7,
-    elevation: 7,
+    ...boxShadow({
+      color: urTheme.colors.goldGlow,
+      opacity: 0.26,
+      blurRadius: 7,
+      elevation: 7,
+    }),
   },
   tileTexture: {
     ...StyleSheet.absoluteFillObject,
     opacity: 0.12,
+  },
+  tileAssetImage: {
+    ...StyleSheet.absoluteFillObject,
+    opacity: 1,
   },
   tileMottleTexture: {
     opacity: 0.1,
@@ -400,14 +588,17 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(255, 248, 228, 0.018)',
   },
-  validRing: {
+  validDestinationGlow: {
     position: 'absolute',
-    width: '84%',
-    height: '84%',
-    borderRadius: urTheme.radii.xs + 1,
-    borderWidth: 2,
-    borderColor: 'rgba(236, 204, 126, 0.94)',
-    backgroundColor: 'rgba(135, 210, 126, 0.08)',
+    borderWidth: 1.8,
+    borderColor: 'rgba(246, 212, 138, 0.95)',
+    backgroundColor: 'rgba(240, 192, 64, 0.18)',
+    ...boxShadow({
+      color: urTheme.colors.goldGlow,
+      opacity: 0.35,
+      blurRadius: 8,
+      elevation: 6,
+    }),
   },
   selectedRing: {
     position: 'absolute',
@@ -433,15 +624,11 @@ const styles = StyleSheet.create({
     borderWidth: 1.6,
     borderColor: 'rgba(255, 239, 196, 0.78)',
   },
-  validDot: {
-    width: 12,
-    height: 12,
-    borderRadius: urTheme.radii.pill,
-    backgroundColor: 'rgba(241, 226, 178, 0.9)',
-    borderWidth: 1,
-    borderColor: 'rgba(67, 40, 21, 0.36)',
-  },
   pieceWrap: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
     opacity: 0.98,
   },
 });

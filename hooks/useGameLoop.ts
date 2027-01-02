@@ -2,17 +2,30 @@ import { getBotMove } from '@/logic/bot/bot';
 import { useGameStore } from '@/store/useGameStore';
 import { useEffect } from 'react';
 
-export const useGameLoop = (enabled = true) => {
-    const gameState = useGameStore(state => state.gameState);
+type UseGameLoopOptions = {
+    enabled?: boolean;
+    onBotSelectPiece?: (pieceId: string | null) => void;
+};
+
+export const useGameLoop = ({ enabled = true, onBotSelectPiece }: UseGameLoopOptions = {}) => {
+    const phase = useGameStore(state => state.gameState.phase);
+    const currentTurn = useGameStore(state => state.gameState.currentTurn);
+    const winner = useGameStore(state => state.gameState.winner);
+    const rollValue = useGameStore(state => state.gameState.rollValue);
+    const botDifficulty = useGameStore(state => state.botDifficulty);
     const roll = useGameStore(state => state.roll);
     const makeMove = useGameStore(state => state.makeMove);
 
     useEffect(() => {
-        if (!enabled) return;
+        if (!enabled) {
+            onBotSelectPiece?.(null);
+            return;
+        }
 
-        const { currentTurn, phase, winner, rollValue } = gameState;
-
-        if (winner) return;
+        if (winner) {
+            onBotSelectPiece?.(null);
+            return;
+        }
 
         if (currentTurn === 'dark') {
             // Bot Turn
@@ -25,8 +38,10 @@ export const useGameLoop = (enabled = true) => {
             } else if (phase === 'moving') {
                 // Bot needs to move
                 // Delay for visual effect
+                const gameState = useGameStore.getState().gameState;
+                const move = getBotMove(gameState, rollValue!, botDifficulty);
+                onBotSelectPiece?.(move?.pieceId ?? null);
                 const timer = setTimeout(() => {
-                    const move = getBotMove(gameState, rollValue!);
                     if (move) {
                         makeMove(move);
                     } else {
@@ -36,8 +51,12 @@ export const useGameLoop = (enabled = true) => {
                         // So move should exist.
                     }
                 }, 1500);
-                return () => clearTimeout(timer);
+                return () => {
+                    clearTimeout(timer);
+                    onBotSelectPiece?.(null);
+                };
             }
         }
-    }, [enabled, gameState.currentTurn, gameState.phase, gameState.rollValue]);
+        onBotSelectPiece?.(null);
+    }, [botDifficulty, currentTurn, enabled, makeMove, onBotSelectPiece, phase, roll, rollValue, winner]);
 };

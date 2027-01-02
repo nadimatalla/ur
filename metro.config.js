@@ -1,0 +1,8 @@
+const { getDefaultConfig } = require('expo/metro-config');
+const { withNativeWind } = require('nativewind/metro');
+
+const config = getDefaultConfig(__dirname);
+
+config.resolver.assetExts = Array.from(new Set([...config.resolver.assetExts, 'ogg', 'm4a', 'glb']));
+
+module.exports = withNativeWind(config, { input: './global.css' });

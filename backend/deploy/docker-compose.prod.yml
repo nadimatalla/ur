@@ -14,9 +14,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      backend:
+        aliases:
+          - postgres
 
   nakama:
-    image: heroiclabs/nakama:3.22.0
+    image: heroiclabs/nakama:3.38.0
     container_name: ur-nakama-prod
     restart: unless-stopped
     depends_on:
@@ -26,7 +30,7 @@ services:
       - ../nakama.yml:/nakama/data/nakama.yml:ro
       - ../modules:/nakama/data/modules:ro
     environment:
-      NAKAMA_DATABASE_ADDRESS: "nakama:${POSTGRES_PASSWORD}@postgres:5432/nakama"
+      NAKAMA_DATABASE_ADDRESS: "nakama:${POSTGRES_PASSWORD}@postgres:5432/nakama?sslmode=disable"
       NAKAMA_SOCKET_SERVER_KEY: ${NAKAMA_SOCKET_SERVER_KEY}
       NAKAMA_HTTP_KEY: ${NAKAMA_HTTP_KEY}
     expose:
@@ -49,6 +53,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    networks:
+      backend:
+        aliases:
+          - nakama
 
   caddy:
     image: caddy:2.9.1
@@ -64,10 +72,17 @@ services:
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../ur-internals/dist:/var/www/internals:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - backend
 
 volumes:
   postgres_data:
   caddy_data:
   caddy_config:
+
+networks:
+  backend:
+    name: ur_nakama_net

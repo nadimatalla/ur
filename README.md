@@ -59,6 +59,20 @@ cp backend/deploy/env.production.example backend/deploy/env.production
 npm run backend:prod:up
 ```
 
+When you only change the Nakama runtime code and need the live production server to pick it up on the droplet checkout:
+
+```bash
+npm run backend:prod:redeploy
+```
+
+Useful follow-up commands:
+
+```bash
+npm run backend:prod:ps
+npm run backend:prod:health
+npm run backend:prod:logs
+```
+
 Then set Vercel project env vars (Production and Preview as needed):
 
 ```bash
@@ -94,7 +108,25 @@ export EXPO_PUBLIC_GAME_TRANSPORT=offline
 - `npm run backend:up`: build runtime and start backend stack detached
 - `npm run backend:dev`: build runtime and start backend stack attached
 - `npm run backend:prod:up`: start production TLS stack (`backend/deploy/docker-compose.prod.yml`)
+- `npm run backend:prod:redeploy`: rebuild runtime and recreate the production `nakama` container
+- `npm run backend:prod:ps`: show production stack status
+- `npm run backend:prod:health`: curl the public production healthcheck from `env.production`
 - `npm run backend:prod:logs`: tail production stack logs
+
+## Challenge + XP backend
+
+The Nakama backend now includes a server-authoritative permanent challenge system for authenticated users.
+
+- Challenge definitions are centralized in `shared/challenges.ts`.
+- Per-user challenge completion and XP remain tied to the authenticated Nakama user ID.
+- The authoritative match runtime records trusted telemetry, emits a normalized completed-match summary at game end, evaluates challenges on the backend, and grants XP through an idempotent ledger.
+- Read APIs are exposed through authenticated RPCs:
+  - `get_progression`
+  - `get_user_xp_progress`
+  - `get_challenge_definitions`
+  - `get_user_challenge_progress`
+
+For storage layout, data flow, and instructions on adding a new challenge, see `backend/README.md`.
 
 ## Backend stack reference
 
