@@ -1,4 +1,4 @@
-import { getBotMove } from '@/logic/bot/bot';
+import { chooseBotMove } from '@/services/perfectBot';
 import { useGameStore } from '@/store/useGameStore';
 import { useEffect } from 'react';
 
@@ -45,13 +45,22 @@ export const useGameLoop = ({
         }
 
         if (phase === 'moving' && rollValue !== null && !isRolling) {
-            const move = getBotMove(useGameStore.getState().gameState, rollValue, botDifficulty);
-            // With no legal move the turn passes on its own.
-            if (!move) return;
+            let isCancelled = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const diceStoppedAt = Date.now();
 
-            onBotSelectPiece?.(move.pieceId);
-            const timer = setTimeout(() => makeMove(move), BOT_MOVE_DELAY_MS);
+            // The perfect bot may ask the server, so the answer can arrive after this turn is gone.
+            void chooseBotMove(useGameStore.getState().gameState, rollValue, botDifficulty).then((move) => {
+                // With no legal move the turn passes on its own.
+                if (isCancelled || !move) return;
+
+                onBotSelectPiece?.(move.pieceId);
+                const waitedMs = Date.now() - diceStoppedAt;
+                timer = setTimeout(() => makeMove(move), Math.max(0, BOT_MOVE_DELAY_MS - waitedMs));
+            });
+
             return () => {
+                isCancelled = true;
                 clearTimeout(timer);
                 onBotSelectPiece?.(null);
             };
