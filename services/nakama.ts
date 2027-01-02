@@ -48,11 +48,20 @@ const isUnauthorizedError = (error: unknown): boolean => {
   return typeof candidate.message === "string" && /unauthorized|expired|token/i.test(candidate.message);
 };
 
+export class SocketConnectCancelledError extends Error {
+  constructor() {
+    super("The connection was cancelled because it is no longer needed.");
+    this.name = "SocketConnectCancelledError";
+  }
+}
+
 export class NakamaService {
   private client: Client | null = null;
   private session: Session | null = null;
   private socket: Socket | null = null;
   private socketConnected = false;
+  private pendingConnect: Promise<Socket> | null = null;
+  private disconnectCount = 0;
   private sessionRefreshPromise: Promise<Session | null> | null = null;
 
   getClient(): Client {
@@ -224,7 +233,28 @@ export class NakamaService {
     }
   }
 
+  /**
+   * Callers that ask at the same time share one connection. Calling disconnectSocket while it is
+   * still opening cancels it, so a screen that has gone away can't replace the next screen's socket.
+   */
   async connectSocket(createStatus = true): Promise<Socket> {
+    if (this.pendingConnect) {
+      return this.pendingConnect;
+    }
+
+    const pending = this.openSocket(createStatus);
+    this.pendingConnect = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.pendingConnect === pending) {
+        this.pendingConnect = null;
+      }
+    }
+  }
+
+  private async openSocket(createStatus: boolean): Promise<Socket> {
+    const startedAt = this.disconnectCount;
     const session = await this.loadSession();
     if (!session) {
       throw new Error("No Nakama session available. Authenticate first.");
@@ -234,8 +264,14 @@ export class NakamaService {
       return this.socket;
     }
 
+    if (this.disconnectCount !== startedAt) {
+      throw new SocketConnectCancelledError();
+    }
+
     if (this.socket) {
-      this.disconnectSocket(false);
+      this.socket.disconnect(false);
+      this.socket = null;
+      this.socketConnected = false;
     }
 
     const config = getNakamaConfig();
@@ -247,6 +283,11 @@ export class NakamaService {
     } catch (error) {
       this.handleSocketDisconnected(socket);
       throw error;
+    }
+
+    if (this.disconnectCount !== startedAt) {
+      socket.disconnect(false);
+      throw new SocketConnectCancelledError();
     }
 
     this.socket = socket;
@@ -265,10 +306,17 @@ export class NakamaService {
       try {
         return await this.connectSocket(createStatus);
       } catch (error) {
+        if (error instanceof SocketConnectCancelledError) {
+          throw error;
+        }
         lastError = error;
         this.disconnectSocket(false);
         if (attempt < attempts) {
+          const startedAt = this.disconnectCount;
           await delay(retryDelayMs);
+          if (this.disconnectCount !== startedAt) {
+            throw new SocketConnectCancelledError();
+          }
         }
       }
     }
@@ -299,6 +347,8 @@ export class NakamaService {
 
   disconnectSocket(fireDisconnectEvent = true): void {
     const socket = this.socket;
+    this.disconnectCount += 1;
+    this.pendingConnect = null;
     this.socket = null;
     this.socketConnected = false;
     socket?.disconnect(fireDisconnectEvent);
